@@ -62,6 +62,11 @@ struct PlayerState
 	float distanceMoved;
 	Vector lastPos;
 	int shotsFired, shotsHit;
+
+	// gauss ("gauss" mode), after dlls/gauss.cpp
+	int uranium;
+	int gaussInAttack;		// 0 idle, 1 spinning up, 2 charging
+	float gaussStartCharge, gaussIdle, gaussNextAmmoBurn, gaussAmmoStartCharge, nextAttack;
 };
 static PlayerState g_player[MAX_PLAYERS + 1];
 static int g_nextUserId = 1;
@@ -102,6 +107,9 @@ static void BuildWorld()
 		g_world.push_back({ Vector(-400, -1000, 0), Vector(-384, -700, 256) });
 		g_world.push_back({ Vector(-116, -1000, 0), Vector(-100, -700, 256) });
 	}
+	// a thin wall the gauss can shoot through
+	if (getenv("HARNESS_THINWALL"))
+		g_world.push_back({ Vector(-500, -700, 0), Vector(-484, 0, 256) });
 	// wall segments
 	g_world.push_back({ Vector(-600, 300, 0), Vector(-560, 1024, 256) });
 	g_world.push_back({ Vector(560, -1024, 0), Vector(600, -300, 256) });
@@ -896,7 +904,13 @@ static void Console(const char *cmd)
 // ---------------------------------------------------------------------------
 // fake game DLL
 // ---------------------------------------------------------------------------
-static const int WEAPON_CROWBAR = 1, WEAPON_MP5 = 4;
+static const int WEAPON_CROWBAR = 1, WEAPON_MP5 = 4, WEAPON_GAUSS = 7;
+static const int AMMO_URANIUM = 3;
+static bool g_gaussMode = false;
+
+// gauss statistics
+static int g_gaussCharged = 0, g_gaussPrimary = 0, g_gaussZaps = 0, g_gaussWasted = 0, g_gaussForced = 0;
+static float g_gaussMinHeld = 1e9f, g_gaussMaxHeld = 0.0f, g_gaussHeldSum = 0.0f;
 
 static void SendCurWeapon(int i)
 {
@@ -905,6 +919,14 @@ static void SendCurWeapon(int i)
 	E_WriteByte(1);
 	E_WriteByte(ps.activeWeapon);
 	E_WriteByte(ps.activeWeapon == WEAPON_MP5 ? ps.clip : 255);
+	E_MessageEnd();
+}
+
+static void SendUranium(int i)
+{
+	E_MessageBegin(MSG_ONE, MSG_AMMOX, nullptr, &g_edicts[i]);
+	E_WriteByte(AMMO_URANIUM);
+	E_WriteByte(g_player[i].uranium);
 	E_MessageEnd();
 }
 
@@ -921,6 +943,7 @@ static void SendWeaponList(int i)
 	struct { const char *name; int ammo1, max1, slot, pos, id; } list[] = {
 		{ "weapon_crowbar", -1, -1, 0, 0, WEAPON_CROWBAR },
 		{ "weapon_9mmAR", 2, 250, 2, 0, WEAPON_MP5 },
+		{ "weapon_gauss", AMMO_URANIUM, 100, 3, 1, WEAPON_GAUSS },
 	};
 	for (auto &w : list)
 	{
@@ -1092,6 +1115,19 @@ static void SpawnPlayer(int i)
 		SendAmmo(i);
 	}
 	ps.lastPos = spot;
+	ps.gaussInAttack = 0;
+	ps.nextAttack = 0.0f;
+
+	if (g_gaussMode)
+	{
+		// a gauss and a crowbar
+		e->v.weapons = (1 << WEAPON_CROWBAR) | (1 << WEAPON_GAUSS);
+		ps.activeWeapon = WEAPON_GAUSS;
+		ps.clip = 0;
+		ps.ammo = 0;
+		ps.uranium = 100;
+		SendUranium(i);
+	}
 
 	SendCurWeapon(i);
 	SendAmmo(i);
@@ -1128,6 +1164,12 @@ static void Game_ClientCommand(edict_t *e)
 	const char *cmd = E_Cmd_Argv(0);
 	if (!strcmp(cmd, "weapon_crowbar")) { g_player[i].activeWeapon = WEAPON_CROWBAR; SendCurWeapon(i); }
 	else if (!strcmp(cmd, "weapon_9mmAR")) { g_player[i].activeWeapon = WEAPON_MP5; SendCurWeapon(i); }
+	else if (!strcmp(cmd, "weapon_gauss") && (e->v.weapons & (1 << WEAPON_GAUSS)))
+	{
+		g_player[i].activeWeapon = WEAPON_GAUSS;
+		g_player[i].gaussInAttack = 0;	// switching drops a charge
+		SendCurWeapon(i);
+	}
 }
 
 static void Game_ClientKill(edict_t *e) { e->v.health = 0; e->v.deadflag = DEAD_DEAD; }
@@ -1202,6 +1244,131 @@ static void FireWeapon(int i)
 	}
 }
 
+// hitscan with fixed damage, used by the gauss
+static void GaussShot(int i, float dmg)
+{
+	edict_t *e = &g_edicts[i];
+	PlayerState &ps = g_player[i];
+	ps.shotsFired++;
+	E_MakeVectors(e->v.v_angle + e->v.punchangle);
+	Vector src = e->v.origin + e->v.view_ofs;
+	TraceResult tr;
+	E_TraceLine(src, src + g_globals.v_forward * 8192.0f, 0, e, &tr);
+	if (!tr.pHit || tr.pHit == &g_edicts[0])
+		return;
+	int v = E_IndexOfEdict(tr.pHit);
+	if (v < 1 || v > MAX_PLAYERS || tr.pHit->v.deadflag != DEAD_NO)
+		return;
+	ps.shotsHit++;
+	if (g_teamplay && tr.pHit->v.team == e->v.team) { g_teamHits++; return; }
+	g_enemyHits++;
+	tr.pHit->v.health -= dmg;
+	tr.pHit->v.dmg_take += dmg;
+	tr.pHit->v.dmg_inflictor = e;
+	if (tr.pHit->v.health <= 0)
+		Kill(v, i);
+}
+
+// the charged shot (CGauss::StartFire), multiplayer timings
+static void GaussStartFire(int i, bool primary, bool forced = false)
+{
+	PlayerState &ps = g_player[i];
+	const float fullCharge = 1.5f;
+	float held = g_time - ps.gaussStartCharge;
+	float dmg = primary ? 20.0f : (held > fullCharge ? 200.0f : 200.0f * held / fullCharge);
+	if (!primary)
+	{
+		g_gaussCharged++;
+		g_gaussHeldSum += held;
+		if (!forced) g_gaussMinHeld = std::min(g_gaussMinHeld, held);
+		g_gaussMaxHeld = std::max(g_gaussMaxHeld, held);
+		if (g_verbose) printf("[harness] t=%.2f %s charged shot after %.2fs (%.0f dmg)\n", g_time, STRING(g_edicts[i].v.netname), held, dmg);
+	}
+	GaussShot(i, dmg);
+}
+
+// CBasePlayerWeapon::ItemPostFrame for the gauss
+static void GaussThink(int i, unsigned short buttons)
+{
+	edict_t *e = &g_edicts[i];
+	PlayerState &ps = g_player[i];
+	if (g_time < ps.nextAttack)
+		return;
+
+	if (buttons & IN_ATTACK2)
+	{
+		// CGauss::SecondaryAttack
+		if (ps.gaussInAttack == 0)
+		{
+			if (ps.uranium <= 0) { ps.nextAttack = g_time + 0.5f; return; }
+			ps.uranium--; SendUranium(i);
+			ps.gaussNextAmmoBurn = g_time;
+			ps.gaussInAttack = 1;
+			ps.gaussIdle = g_time + 0.5f;
+			ps.gaussStartCharge = g_time;
+			ps.gaussAmmoStartCharge = g_time + 1.5f;
+		}
+		else if (ps.gaussInAttack == 1)
+		{
+			if (ps.gaussIdle < g_time) ps.gaussInAttack = 2;
+		}
+		else
+		{
+			if (g_time >= ps.gaussNextAmmoBurn && ps.gaussNextAmmoBurn != 1000)
+			{
+				ps.uranium--; SendUranium(i);
+				ps.gaussNextAmmoBurn = g_time + 0.1f;
+			}
+			if (ps.uranium <= 0)
+			{
+				g_gaussForced++;
+				GaussStartFire(i, false, true);
+				ps.gaussInAttack = 0;
+				ps.gaussIdle = g_time + 1.0f;
+				ps.nextAttack = g_time + 1.0f;
+				return;
+			}
+			if (g_time >= ps.gaussAmmoStartCharge)
+				ps.gaussNextAmmoBurn = 1000;
+			if (ps.gaussStartCharge < g_time - 10)
+			{
+				// overcharged: zap the owner
+				g_gaussZaps++;
+				printf("[harness] t=%.2f %s OVERCHARGED the gauss\n", g_time, STRING(e->v.netname));
+				ps.gaussInAttack = 0;
+				ps.gaussIdle = g_time + 1.0f;
+				ps.nextAttack = g_time + 1.0f;
+				e->v.health -= 50;
+				if (e->v.health <= 0) Kill(i, 0);
+			}
+		}
+	}
+	else if (buttons & IN_ATTACK)
+	{
+		// CGauss::PrimaryAttack (a charge in progress is thrown away)
+		if (g_time < ps.nextFire) return;
+		if (ps.gaussInAttack != 0) g_gaussWasted++;
+		if (ps.uranium < 2) { ps.nextAttack = g_time + 0.5f; ps.gaussInAttack = 0; return; }
+		ps.uranium -= 2; SendUranium(i);
+		g_gaussPrimary++;
+		GaussStartFire(i, true);
+		ps.gaussInAttack = 0;
+		ps.gaussIdle = g_time + 1.0f;
+		ps.nextAttack = g_time + 0.2f;
+	}
+	else
+	{
+		// CGauss::WeaponIdle
+		if (ps.gaussIdle > g_time) return;
+		if (ps.gaussInAttack != 0)
+		{
+			GaussStartFire(i, false);
+			ps.gaussInAttack = 0;
+			ps.gaussIdle = g_time + 2.0f;
+		}
+	}
+}
+
 static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmove, float sidemove, float upmove, unsigned short buttons, byte impulse, byte msec)
 {
 	int i = E_IndexOfEdict(e);
@@ -1266,7 +1433,9 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 		SendCurWeapon(i); SendAmmo(i);
 	}
 
-	if (buttons & IN_ATTACK)
+	if (ps.activeWeapon == WEAPON_GAUSS)
+		GaussThink(i, buttons);
+	else if (buttons & IN_ATTACK)
 		FireWeapon(i);
 
 	UpdateItems(i, e, buttons);
@@ -1444,6 +1613,10 @@ int main(int argc, char **argv)
 	if (!strcmp(mode, "nav"))
 		return 0;
 
+	// everyone fights with a gauss: bots should charge it, and never overcharge
+	if (!strcmp(mode, "gauss"))
+		g_gaussMode = true;
+
 	if (!strcmp(mode, "items"))
 	{
 		// one bot alone with items and chargers: it should collect them, battery first
@@ -1532,6 +1705,16 @@ int main(int argc, char **argv)
 		pass = batteryFirst && armedNext && picked("item_healthkit") && picked("func_recharge") && picked("func_healthcharger");
 		printf("[harness] battery first: %s, healthkit: %s, suit charger: %s, health charger: %s\n", batteryFirst ? "yes" : "no",
 			picked("item_healthkit") ? "yes" : "no", picked("func_recharge") ? "yes" : "no", picked("func_healthcharger") ? "yes" : "no");
+	}
+	if (g_gaussMode)
+	{
+		printf("[harness] gauss: charged=%d (forced by empty ammo %d) primary=%d overcharged=%d wasted charges=%d held min=%.2f avg=%.2f max=%.2f\n",
+			g_gaussCharged, g_gaussForced, g_gaussPrimary, g_gaussZaps, g_gaussWasted,
+			g_gaussCharged > g_gaussForced ? g_gaussMinHeld : 0.0f, g_gaussCharged ? g_gaussHeldSum / g_gaussCharged : 0.0f, g_gaussMaxHeld);
+
+		// every charged shot the bot let go of (not forced by running dry) must be a full charge
+		bool fullCharges = g_gaussCharged > g_gaussForced && g_gaussMinHeld >= 1.5f;
+		pass = pass && g_gaussCharged > 0 && g_gaussZaps == 0 && g_gaussWasted == 0 && fullCharges;
 	}
 	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
 	return pass ? 0 : 3;

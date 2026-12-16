@@ -106,6 +106,11 @@ void CTsugiBot::Upkeep()
 					}
 				}
 			}
+			else if (m_isChargeWallShot)
+			{
+				// our charge goes through the wall they're hiding behind
+				m_aimSpot = m_enemy->v.origin;
+			}
 			else
 			{
 				m_aimSpot = m_lastEnemyPosition;
@@ -410,6 +415,9 @@ void CTsugiBot::Update()
 		AimAtEnemy();
 	else
 		StopAiming();
+
+	// hold, aim and release a charging weapon
+	UpdateChargedFire();
 
 	// Hack to fire while retreating
 	// TODO: Encapsulate aiming and firing on enemies separately from current task

@@ -204,6 +204,7 @@ void CTsugiBot::OnKilled(edict_t *pKiller)
 	IncreaseDangerNearby(NavTeamIndex(GetTeam()), deathDanger, m_lastKnownArea, &pev->origin, deathDangerRadius);
 
 	StopAttacking();
+	StopChargingWeapon();
 	DestroyPath();
 	ClearMovement();
 }

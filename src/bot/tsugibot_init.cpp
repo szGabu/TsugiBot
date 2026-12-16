@@ -159,6 +159,9 @@ void CTsugiBot::ResetValues()
 	m_isAimingAtEnemy = false;
 	m_isRapidFiring = false;
 	m_fireWeaponTimestamp = 0.0f;
+	m_chargeStartTime = 0.0f;
+	m_chargeWeaponId = 0;
+	m_isChargeWallShot = false;
 	m_equipTimer.Invalidate();
 
 	m_isFollowing = false;
