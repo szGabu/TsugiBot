@@ -90,6 +90,10 @@ static void BuildWorld()
 	g_world.push_back({ Vector(-1100, 1024, 0), Vector(1100, 1100, 256) });
 	// pillar
 	g_world.push_back({ Vector(-128, -128, 0), Vector(128, 128, 256) });
+	// second floor with no way up: a mezzanine over open floor in one corner,
+	// only reachable in the nav mesh through its own spawn seed
+	if (getenv("HARNESS_UPPER"))
+		g_world.push_back({ Vector(300, -1024, 120), Vector(1024, -300, 136) });
 	// sealed room (only reachable in the nav mesh through its own spawn seed)
 	if (getenv("HARNESS_ISLAND"))
 	{
@@ -1340,6 +1344,14 @@ int main(int argc, char **argv)
 		g_spawns.push_back(s);
 	}
 
+	if (getenv("HARNESS_UPPER"))
+	{
+		edict_t *e = E_CreateEntity();
+		e->v.classname = E_AllocString("info_player_start");
+		E_SetOrigin(e, Vector(650, -650, 172));
+		g_spawns.push_back(Vector(650, -650, 172));
+	}
+
 	if (getenv("HARNESS_ISLAND"))
 	{
 		edict_t *e = E_CreateEntity();
@@ -1405,6 +1417,13 @@ int main(int argc, char **argv)
 	}
 
 	Console("tsugibot_about");
+
+	// HARNESS_DEBUG=n sets tsugibot_debug (2 prints every bot's debug lines)
+	if (getenv("HARNESS_DEBUG"))
+	{
+		char cmd[64]; snprintf(cmd, sizeof cmd, "tsugibot_debug %s", getenv("HARNESS_DEBUG"));
+		Console(cmd);
+	}
 
 	// HARNESS_GAMEKIND=arena|tactical|coop forces a game kind (default: auto)
 	if (getenv("HARNESS_GAMEKIND"))
