@@ -1,0 +1,1356 @@
+// harness.cpp - a tiny fake Half-Life engine + game DLL + Metamod, used to
+// smoke test the TsugiBot plugin without a real server.
+//
+// World: a 2048x2048 room with 256 unit walls, a pillar in the middle and two
+// wall segments, all axis aligned boxes. Players are 32x32x72 boxes moved by
+// RunPlayerMove with simple sliding collision. Every player carries an MP5
+// style automatic weapon (id 4) and a crowbar (id 1); firing does hitscan
+// damage. Deaths send DeathMsg; a dead player respawns when it presses a button.
+
+#include <extdll.h>
+#include <meta_api.h>
+#include <usercmd.h>
+#include <dlfcn.h>
+#include <string>
+#include <vector>
+#include <map>
+#include <functional>
+#include <sys/stat.h>
+
+// ---------------------------------------------------------------------------
+// globals
+// ---------------------------------------------------------------------------
+static globalvars_t g_globals;
+globalvars_t *gpGlobals = &g_globals;
+static enginefuncs_t g_eng;
+static const int MAX_EDICTS = 256;
+static edict_t g_edicts[MAX_EDICTS];
+static int g_numEdicts = 1;
+static const int MAX_PLAYERS = 8;
+static float g_time = 1.0f;
+static bool g_verbose = false;
+
+// plugin side
+static meta_globals_t g_metaGlobals;
+static mutil_funcs_t g_mutil;
+static DLL_FUNCTIONS g_gameDll;
+static gamedll_funcs_t g_gameDllFuncs = { &g_gameDll, nullptr };
+static DLL_FUNCTIONS g_plugDll, g_plugDllPost;
+static enginefuncs_t g_plugEng, g_plugEngPost;
+
+// commands & cvars
+static std::map<std::string, void (*)()> g_commands;
+static std::map<std::string, cvar_t *> g_cvars;
+static std::vector<std::string> g_cmdQueue;
+static std::vector<std::string> g_argv;
+static std::string g_args;
+
+// per player game state
+struct PlayerState
+{
+	bool inUse;
+	char info[512];
+	int userid;
+	int activeWeapon;
+	int clip;
+	int ammo;
+	float nextFire;
+	float deathTime;
+	bool attackHeld;
+	int kills, deaths;
+	float lastShotTime;
+	float distanceMoved;
+	Vector lastPos;
+	int shotsFired, shotsHit;
+};
+static PlayerState g_player[MAX_PLAYERS + 1];
+static int g_nextUserId = 1;
+static bool g_teamplay = false;
+static int g_teamHits = 0, g_enemyHits = 0;
+static cvar_t g_cvTeamplay = { "mp_teamplay", "0", 0, 0.0f, nullptr };
+
+static const int MSG_WEAPONLIST = 64, MSG_CURWEAPON = 65, MSG_AMMOX = 66, MSG_DEATHMSG = 67, MSG_SAYTEXT = 68, MSG_TEXTMSG = 69;
+
+// ---------------------------------------------------------------------------
+// world geometry
+// ---------------------------------------------------------------------------
+struct Box { Vector mins, maxs; };
+static std::vector<Box> g_world;
+
+static void BuildWorld()
+{
+	// floor
+	g_world.push_back({ Vector(-1100, -1100, -64), Vector(1100, 1100, 0) });
+	// ceiling
+	g_world.push_back({ Vector(-1100, -1100, 256), Vector(1100, 1100, 320) });
+	// outer walls
+	g_world.push_back({ Vector(-1100, -1100, 0), Vector(-1024, 1100, 256) });
+	g_world.push_back({ Vector(1024, -1100, 0), Vector(1100, 1100, 256) });
+	g_world.push_back({ Vector(-1100, -1100, 0), Vector(1100, -1024, 256) });
+	g_world.push_back({ Vector(-1100, 1024, 0), Vector(1100, 1100, 256) });
+	// pillar
+	g_world.push_back({ Vector(-128, -128, 0), Vector(128, 128, 256) });
+	// sealed room (only reachable in the nav mesh through its own spawn seed)
+	if (getenv("HARNESS_ISLAND"))
+	{
+		g_world.push_back({ Vector(-400, -1000, 0), Vector(-100, -984, 256) });
+		g_world.push_back({ Vector(-400, -716, 0), Vector(-100, -700, 256) });
+		g_world.push_back({ Vector(-400, -1000, 0), Vector(-384, -700, 256) });
+		g_world.push_back({ Vector(-116, -1000, 0), Vector(-100, -700, 256) });
+	}
+	// wall segments
+	g_world.push_back({ Vector(-600, 300, 0), Vector(-560, 1024, 256) });
+	g_world.push_back({ Vector(560, -1024, 0), Vector(600, -300, 256) });
+}
+
+// segment vs expanded box (slab method). returns fraction of hit and normal
+static bool SegmentBox(const Vector &a, const Vector &b, const Vector &mins, const Vector &maxs, float &tHit, Vector &normal, bool &startSolid)
+{
+	float tmin = 0.0f, tmax = 1.0f;
+	Vector d = b - a;
+	int axisHit = -1;
+	float sign = 0;
+
+	startSolid = (a.x > mins.x && a.x < maxs.x && a.y > mins.y && a.y < maxs.y && a.z > mins.z && a.z < maxs.z);
+
+	for (int i = 0; i < 3; i++)
+	{
+		if (fabs(d[i]) < 1e-6f)
+		{
+			if (a[i] <= mins[i] || a[i] >= maxs[i])
+				return false;
+		}
+		else
+		{
+			float t1 = (mins[i] - a[i]) / d[i];
+			float t2 = (maxs[i] - a[i]) / d[i];
+			float s = -1;
+			if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; s = 1; }
+			if (t1 > tmin) { tmin = t1; axisHit = i; sign = s; }
+			if (t2 < tmax) tmax = t2;
+			if (tmin > tmax) return false;
+		}
+	}
+
+	if (startSolid)
+	{
+		tHit = 0;
+		normal = Vector(0, 0, 1);
+		return true;
+	}
+
+	if (axisHit < 0)
+		return false;
+
+	tHit = tmin;
+	normal = Vector(0, 0, 0);
+	normal[axisHit] = sign;
+	return true;
+}
+
+static void PlayerBox(edict_t *p, Vector &mins, Vector &maxs)
+{
+	mins = p->v.origin + p->v.mins;
+	maxs = p->v.origin + p->v.maxs;
+}
+
+static void DoTrace(const Vector &start, const Vector &end, const Vector &hmins, const Vector &hmaxs, bool monsters, edict_t *skip, TraceResult *tr)
+{
+	memset(tr, 0, sizeof(*tr));
+	tr->flFraction = 1.0f;
+	tr->fInOpen = 1;
+
+	float best = 1.0f;
+	Vector bestNormal;
+	edict_t *hit = nullptr;
+	bool anyStartSolid = false;
+
+	auto test = [&](const Vector &mins, const Vector &maxs, edict_t *ent)
+	{
+		float t; Vector n; bool ss;
+		// minkowski sum with the hull
+		Vector emins = mins - hmaxs;
+		Vector emaxs = maxs - hmins;
+		if (SegmentBox(start, end, emins, emaxs, t, n, ss))
+		{
+			if (ss)
+				anyStartSolid = true;
+
+			if (t < best || (ss && best > 0))
+			{
+				best = t;
+				bestNormal = n;
+				hit = ent;
+			}
+		}
+	};
+
+	for (const Box &b : g_world)
+		test(b.mins, b.maxs, &g_edicts[0]);
+
+	if (monsters)
+	{
+		for (int i = 1; i <= MAX_PLAYERS; i++)
+		{
+			edict_t *p = &g_edicts[i];
+			if (p == skip || !g_player[i].inUse || p->v.deadflag != DEAD_NO || p->v.solid == SOLID_NOT)
+				continue;
+
+			Vector mins, maxs;
+			PlayerBox(p, mins, maxs);
+			test(mins, maxs, p);
+		}
+	}
+
+	if (best < 1.0f || anyStartSolid)
+	{
+		// back off a little like the engine does
+		float dist = (end - start).Length();
+		float frac = best;
+		if (dist > 0.0f && frac > 0.0f)
+			frac = fmax(0.0f, frac - 0.03125f / dist);
+
+		tr->flFraction = frac;
+		tr->vecPlaneNormal = bestNormal;
+		tr->pHit = hit;
+		tr->fStartSolid = anyStartSolid;
+		tr->fAllSolid = anyStartSolid && best == 0.0f;
+		tr->fInOpen = 0;
+	}
+
+	tr->vecEndPos = start + (end - start) * tr->flFraction;
+	if (tr->vecPlaneNormal.Length() > 0)
+		tr->flPlaneDist = DotProduct(tr->vecPlaneNormal, tr->vecEndPos);
+}
+
+// ---------------------------------------------------------------------------
+// metamod-style routing of engine calls through the plugin hooks
+// ---------------------------------------------------------------------------
+#define ROUTE_VOID(fn, ...) \
+	do { if (g_plugEng.fn) { g_metaGlobals.mres = MRES_IGNORED; g_plugEng.fn(__VA_ARGS__); if (g_metaGlobals.mres == MRES_SUPERCEDE) return; } } while (0)
+
+#define ROUTE_RET(type, fn, ...) \
+	do { if (g_plugEng.fn) { g_metaGlobals.mres = MRES_IGNORED; type r = g_plugEng.fn(__VA_ARGS__); if (g_metaGlobals.mres == MRES_SUPERCEDE) return r; } } while (0)
+
+// ---------------------------------------------------------------------------
+// engine functions
+// ---------------------------------------------------------------------------
+static int E_PrecacheModel(const char *s) { static int n = 1; return n++; }
+static int E_PrecacheSound(const char *s) { return 1; }
+static void E_SetModel(edict_t *e, const char *m) {}
+static int E_ModelIndex(const char *m) { return 1; }
+static void E_SetSize(edict_t *e, const float *mins, const float *maxs) { e->v.mins = mins; e->v.maxs = maxs; }
+static void E_SetOrigin(edict_t *e, const float *org)
+{
+	e->v.origin = org;
+	e->v.absmin = e->v.origin + e->v.mins;
+	e->v.absmax = e->v.origin + e->v.maxs;
+}
+static void E_ChangeLevel(const char *, const char *) {}
+static float E_VecToYaw(const float *rgflVector)
+{
+	if (rgflVector[1] == 0 && rgflVector[0] == 0)
+		return 0;
+	float yaw = (int)(atan2(rgflVector[1], rgflVector[0]) * 180 / M_PI);
+	if (yaw < 0) yaw += 360;
+	return yaw;
+}
+static void E_VecToAngles(const float *fwd, float *angles)
+{
+	float yaw, pitch;
+	if (fwd[1] == 0 && fwd[0] == 0)
+	{
+		yaw = 0;
+		pitch = (fwd[2] > 0) ? 90 : 270;
+	}
+	else
+	{
+		yaw = atan2(fwd[1], fwd[0]) * 180 / M_PI;
+		if (yaw < 0) yaw += 360;
+		float tmp = sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
+		pitch = atan2(fwd[2], tmp) * 180 / M_PI;
+		if (pitch < 0) pitch += 360;
+	}
+	angles[0] = pitch; angles[1] = yaw; angles[2] = 0;
+}
+static void E_MoveToOrigin(edict_t *, const float *, float, int) {}
+static void E_ChangeYaw(edict_t *) {}
+static void E_ChangePitch(edict_t *) {}
+
+static edict_t *E_FindEntityByString(edict_t *start, const char *field, const char *value)
+{
+	int i = start ? (int)(start - g_edicts) + 1 : 1;
+	for (; i < g_numEdicts; i++)
+	{
+		edict_t *e = &g_edicts[i];
+		if (e->free)
+			continue;
+
+		const char *s = nullptr;
+		if (!strcmp(field, "classname")) s = STRING(e->v.classname);
+		else if (!strcmp(field, "targetname")) s = STRING(e->v.targetname);
+		else if (!strcmp(field, "netname")) s = STRING(e->v.netname);
+		if (s && !strcmp(s, value))
+			return e;
+	}
+	return &g_edicts[0];	// engine returns world when not found (FNullEnt)
+}
+static int E_GetEntityIllum(edict_t *) { return 128; }
+static edict_t *E_FindEntityInSphere(edict_t *start, const float *org, float rad)
+{
+	int i = start ? (int)(start - g_edicts) + 1 : 1;
+	Vector o(org);
+	for (; i < g_numEdicts; i++)
+	{
+		edict_t *e = &g_edicts[i];
+		if (e->free || !e->v.classname)
+			continue;
+		if ((e->v.origin - o).Length() <= rad)
+			return e;
+	}
+	return &g_edicts[0];
+}
+static edict_t *E_FindClientInPVS(edict_t *) { return &g_edicts[0]; }
+static edict_t *E_EntitiesInPVS(edict_t *) { return &g_edicts[0]; }
+static void E_MakeVectors(const float *rgflVector)
+{
+	Vector a(rgflVector);
+	float sy = sin(a.y * M_PI / 180), cy = cos(a.y * M_PI / 180);
+	float sp = sin(a.x * M_PI / 180), cp = cos(a.x * M_PI / 180);
+	float sr = sin(a.z * M_PI / 180), cr = cos(a.z * M_PI / 180);
+	g_globals.v_forward = Vector(cp * cy, cp * sy, -sp);
+	g_globals.v_right = Vector(-1 * sr * sp * cy + -1 * cr * -sy, -1 * sr * sp * sy + -1 * cr * cy, -1 * sr * cp);
+	g_globals.v_up = Vector(cr * sp * cy + -sr * -sy, cr * sp * sy + -sr * cy, cr * cp);
+}
+static void E_AngleVectors(const float *angles, float *f, float *r, float *u)
+{
+	E_MakeVectors(angles);
+	if (f) memcpy(f, &g_globals.v_forward, 12);
+	if (r) memcpy(r, &g_globals.v_right, 12);
+	if (u) memcpy(u, &g_globals.v_up, 12);
+}
+static edict_t *E_CreateEntity()
+{
+	for (int i = MAX_PLAYERS + 1; i < MAX_EDICTS; i++)
+	{
+		if (i >= g_numEdicts || g_edicts[i].free)
+		{
+			memset(&g_edicts[i], 0, sizeof(edict_t));
+			g_edicts[i].serialnumber++;
+			g_edicts[i].pvPrivateData = nullptr;
+			if (i >= g_numEdicts) g_numEdicts = i + 1;
+			return &g_edicts[i];
+		}
+	}
+	return nullptr;
+}
+static void E_RemoveEntity(edict_t *e) { e->free = 1; e->serialnumber++; }
+static edict_t *E_CreateNamedEntity(int className) { edict_t *e = E_CreateEntity(); e->v.classname = className; return e; }
+static void E_MakeStatic(edict_t *) {}
+static int E_EntIsOnFloor(edict_t *e) { return 1; }
+static int E_DropToFloor(edict_t *) { return 1; }
+static int E_WalkMove(edict_t *, float, float, int) { return 1; }
+static void E_EmitSound(edict_t *entity, int channel, const char *sample, float volume, float attenuation, int fFlags, int pitch)
+{
+	ROUTE_VOID(pfnEmitSound, entity, channel, sample, volume, attenuation, fFlags, pitch);
+}
+static void E_EmitAmbientSound(edict_t *, float *, const char *, float, float, int, int) {}
+static void E_TraceLine(const float *v1, const float *v2, int fNoMonsters, edict_t *skip, TraceResult *ptr)
+{
+	DoTrace(Vector(v1), Vector(v2), Vector(0, 0, 0), Vector(0, 0, 0), (fNoMonsters & 1) == 0, skip, ptr);
+}
+static void E_TraceToss(edict_t *, edict_t *, TraceResult *ptr) { memset(ptr, 0, sizeof(*ptr)); ptr->flFraction = 1; }
+static int E_TraceMonsterHull(edict_t *, const float *, const float *, int, edict_t *, TraceResult *ptr) { memset(ptr, 0, sizeof(*ptr)); ptr->flFraction = 1; return 0; }
+static void E_TraceHull(const float *v1, const float *v2, int fNoMonsters, int hullNumber, edict_t *skip, TraceResult *ptr)
+{
+	Vector mins, maxs;
+	switch (hullNumber)
+	{
+	case 1: mins = Vector(-16, -16, -36); maxs = Vector(16, 16, 36); break;
+	case 2: mins = Vector(-32, -32, -32); maxs = Vector(32, 32, 32); break;
+	case 3: mins = Vector(-16, -16, -18); maxs = Vector(16, 16, 18); break;
+	default: mins = maxs = Vector(0, 0, 0); break;
+	}
+	DoTrace(Vector(v1), Vector(v2), mins, maxs, (fNoMonsters & 1) == 0, skip, ptr);
+}
+static void E_TraceModel(const float *v1, const float *v2, int, edict_t *, TraceResult *ptr) { E_TraceLine(v1, v2, 1, nullptr, ptr); }
+static const char *E_TraceTexture(edict_t *, const float *, const float *) { return "concrete"; }
+static void E_TraceSphere(const float *v1, const float *v2, int, float, edict_t *, TraceResult *ptr) { E_TraceLine(v1, v2, 1, nullptr, ptr); }
+static void E_GetAimVector(edict_t *, float, float *rgflReturn) { memset(rgflReturn, 0, 12); }
+
+static void ExecuteCommandString(const std::string &line);
+
+static void E_ServerCommand(const char *str) { g_cmdQueue.push_back(str); }
+static void E_ServerExecute()
+{
+	while (!g_cmdQueue.empty())
+	{
+		std::string s = g_cmdQueue.front();
+		g_cmdQueue.erase(g_cmdQueue.begin());
+		ExecuteCommandString(s);
+	}
+}
+static void E_ClientCommand(edict_t *, const char *, ...) {}
+static void E_ParticleEffect(const float *, const float *, float, float) {}
+static void E_LightStyle(int, const char *) {}
+static int E_DecalIndex(const char *) { return 0; }
+static int E_PointContents(const float *rgflVector)
+{
+	Vector p(rgflVector);
+	for (const Box &b : g_world)
+		if (p.x > b.mins.x && p.x < b.maxs.x && p.y > b.mins.y && p.y < b.maxs.y && p.z > b.mins.z && p.z < b.maxs.z)
+			return CONTENTS_SOLID;
+	return CONTENTS_EMPTY;
+}
+
+// messages (routed so the plugin sees the game DLL's messages)
+static void E_MessageBegin(int msg_dest, int msg_type, const float *pOrigin, edict_t *ed) { ROUTE_VOID(pfnMessageBegin, msg_dest, msg_type, pOrigin, ed); }
+static void E_MessageEnd() { ROUTE_VOID(pfnMessageEnd); }
+static void E_WriteByte(int v) { ROUTE_VOID(pfnWriteByte, v); }
+static void E_WriteChar(int v) { ROUTE_VOID(pfnWriteChar, v); }
+static void E_WriteShort(int v) { ROUTE_VOID(pfnWriteShort, v); }
+static void E_WriteLong(int v) { ROUTE_VOID(pfnWriteLong, v); }
+static void E_WriteAngle(float v) { ROUTE_VOID(pfnWriteAngle, v); }
+static void E_WriteCoord(float v) { ROUTE_VOID(pfnWriteCoord, v); }
+static void E_WriteString(const char *v) { ROUTE_VOID(pfnWriteString, v); }
+static void E_WriteEntity(int v) { ROUTE_VOID(pfnWriteEntity, v); }
+
+static void E_CVarRegister(cvar_t *pCvar)
+{
+	if (!pCvar->string) pCvar->string = (char *)"";
+	pCvar->value = atof(pCvar->string);
+	g_cvars[pCvar->name] = pCvar;
+}
+static float E_CVarGetFloat(const char *name) { auto it = g_cvars.find(name); return it == g_cvars.end() ? 0.0f : it->second->value; }
+static const char *E_CVarGetString(const char *name) { auto it = g_cvars.find(name); return it == g_cvars.end() ? "" : it->second->string; }
+static void E_CVarSetString(const char *name, const char *value)
+{
+	auto it = g_cvars.find(name);
+	if (it == g_cvars.end()) return;
+	it->second->string = strdup(value);
+	it->second->value = atof(value);
+}
+static void E_CVarSetFloat(const char *name, float value)
+{
+	char buf[64];
+	snprintf(buf, sizeof(buf), "%g", value);
+	E_CVarSetString(name, buf);
+}
+static cvar_t *E_CVarGetPointer(const char *name) { auto it = g_cvars.find(name); return it == g_cvars.end() ? nullptr : it->second; }
+
+static void E_AlertMessage(ALERT_TYPE, const char *fmt, ...)
+{
+	if (!g_verbose) return;
+	va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap);
+}
+static void E_EngineFprintf(void *, const char *, ...) {}
+static void *E_PvAllocEntPrivateData(edict_t *e, int32 cb) { e->pvPrivateData = calloc(1, cb); return e->pvPrivateData; }
+static void *E_PvEntPrivateData(edict_t *e) { return e->pvPrivateData; }
+static void E_FreeEntPrivateData(edict_t *e) { free(e->pvPrivateData); e->pvPrivateData = nullptr; }
+static const char *E_SzFromIndex(int i) { return (const char *)(size_t)i; }
+static int E_AllocString(const char *s) { return (int)(size_t)strdup(s); }
+static entvars_t *E_GetVarsOfEnt(edict_t *e) { return &e->v; }
+static edict_t *E_PEntityOfEntOffset(int off) { return (edict_t *)((char *)g_edicts + off); }
+static int E_EntOffsetOfPEntity(const edict_t *e) { return (int)((const char *)e - (const char *)g_edicts); }
+static int E_IndexOfEdict(const edict_t *e) { return e ? (int)(e - g_edicts) : 0; }
+static edict_t *E_PEntityOfEntIndex(int i) { return (i >= 0 && i < g_numEdicts) ? &g_edicts[i] : nullptr; }
+static edict_t *E_FindEntityByVars(entvars_t *pev) { for (int i = 0; i < g_numEdicts; i++) if (&g_edicts[i].v == pev) return &g_edicts[i]; return nullptr; }
+static void *E_GetModelPtr(edict_t *) { return nullptr; }
+static int E_RegUserMsg(const char *name, int size) { return 0; }
+static void E_AnimationAutomove(const edict_t *, float) {}
+static void E_GetBonePosition(const edict_t *, int, float *, float *) {}
+static uint32 E_FunctionFromName(const char *) { return 0; }
+static const char *E_NameForFunction(uint32) { return ""; }
+static void E_ClientPrintf(edict_t *, PRINT_TYPE, const char *s) { if (g_verbose) printf("%s", s); }
+static void E_ServerPrint(const char *s) { printf("%s", s); }
+static const char *E_Cmd_Args()
+{
+	ROUTE_RET(const char *, pfnCmd_Args);
+	return g_args.c_str();
+}
+static const char *E_Cmd_Argv(int argc)
+{
+	ROUTE_RET(const char *, pfnCmd_Argv, argc);
+	return (argc >= 0 && argc < (int)g_argv.size()) ? g_argv[argc].c_str() : "";
+}
+static int E_Cmd_Argc()
+{
+	ROUTE_RET(int, pfnCmd_Argc);
+	return (int)g_argv.size();
+}
+static void E_GetAttachment(const edict_t *, int, float *, float *) {}
+static void E_CRC32_Init(CRC32_t *) {}
+static void E_CRC32_ProcessBuffer(CRC32_t *, const void *, int) {}
+static void E_CRC32_ProcessByte(CRC32_t *, unsigned char) {}
+static CRC32_t E_CRC32_Final(CRC32_t c) { return c; }
+static int32 E_RandomLong(int32 lo, int32 hi) { if (hi <= lo) return lo; return lo + rand() % (hi - lo + 1); }
+static float E_RandomFloat(float lo, float hi) { return lo + (hi - lo) * (rand() / (float)RAND_MAX); }
+static void E_SetView(const edict_t *, const edict_t *) {}
+static float E_Time() { return g_time; }
+static void E_CrosshairAngle(const edict_t *, float, float) {}
+
+static std::string g_gameDir = "harnessgame";
+static byte *E_LoadFileForMe(const char *filename, int *pLength)
+{
+	std::string path = g_gameDir + "/" + filename;
+	FILE *f = fopen(path.c_str(), "rb");
+	if (!f) { if (pLength) *pLength = 0; return nullptr; }
+	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+	byte *buf = (byte *)malloc(n + 1);
+	fread(buf, 1, n, f); buf[n] = 0; fclose(f);
+	if (pLength) *pLength = (int)n;
+	return buf;
+}
+static void E_FreeFile(void *buffer) { free(buffer); }
+static void E_EndSection(const char *) {}
+static int E_CompareFileTime(const char *, const char *, int *r) { *r = 0; return 0; }
+static void E_GetGameDir(char *szGetGameDir) { strcpy(szGetGameDir, g_gameDir.c_str()); }
+static void E_Cvar_RegisterVariable(cvar_t *v) { E_CVarRegister(v); }
+static void E_FadeClientVolume(const edict_t *, int, int, int, int) {}
+static void E_SetClientMaxspeed(const edict_t *e, float s) { ((edict_t *)e)->v.maxspeed = s; }
+
+static void Game_ClientPutInServer(edict_t *pEntity);
+
+static edict_t *E_CreateFakeClient(const char *netname)
+{
+	for (int i = 1; i <= MAX_PLAYERS; i++)
+	{
+		if (g_player[i].inUse)
+			continue;
+
+		edict_t *e = &g_edicts[i];
+		int serial = e->serialnumber;
+		memset(e, 0, sizeof(*e));
+		e->serialnumber = serial + 1;
+		e->v.netname = E_AllocString(netname);
+		e->v.flags = FL_CLIENT | FL_FAKECLIENT;
+		e->v.pContainingEntity = e;
+
+		memset(&g_player[i], 0, sizeof(g_player[i]));
+		g_player[i].inUse = true;
+		g_player[i].userid = g_nextUserId++;
+		snprintf(g_player[i].info, sizeof(g_player[i].info), "\\name\\%s\\model\\gordon", netname);
+		return e;
+	}
+	return nullptr;
+}
+
+static void E_RunPlayerMove(edict_t *fakeclient, const float *viewangles, float forwardmove, float sidemove, float upmove, unsigned short buttons, byte impulse, byte msec);
+
+static int E_NumberOfEntities() { return g_numEdicts; }
+static char *E_GetInfoKeyBuffer(edict_t *e)
+{
+	int i = E_IndexOfEdict(e);
+	if (i >= 1 && i <= MAX_PLAYERS) return g_player[i].info;
+	static char empty[1] = "";
+	return empty;
+}
+static std::string InfoGet(const char *info, const char *key)
+{
+	std::string s(info);
+	size_t pos = 0;
+	while (pos < s.size() && s[pos] == '\\')
+	{
+		size_t k1 = pos + 1, k2 = s.find('\\', k1);
+		if (k2 == std::string::npos) break;
+		size_t v1 = k2 + 1, v2 = s.find('\\', v1);
+		std::string k = s.substr(k1, k2 - k1), v = s.substr(v1, v2 == std::string::npos ? std::string::npos : v2 - v1);
+		if (k == key) return v;
+		if (v2 == std::string::npos) break;
+		pos = v2;
+	}
+	return "";
+}
+static void InfoSet(char *info, size_t size, const char *key, const char *value)
+{
+	// rebuild without the key
+	std::string s(info), out;
+	size_t pos = 0;
+	while (pos < s.size() && s[pos] == '\\')
+	{
+		size_t k1 = pos + 1, k2 = s.find('\\', k1);
+		if (k2 == std::string::npos) break;
+		size_t v1 = k2 + 1, v2 = s.find('\\', v1);
+		std::string k = s.substr(k1, k2 - k1), v = s.substr(v1, v2 == std::string::npos ? std::string::npos : v2 - v1);
+		if (k != key) out += "\\" + k + "\\" + v;
+		if (v2 == std::string::npos) break;
+		pos = v2;
+	}
+	out += std::string("\\") + key + "\\" + value;
+	snprintf(info, size, "%s", out.c_str());
+}
+static char *E_InfoKeyValue(char *infobuffer, const char *key)
+{
+	static char buf[8][256]; static int n = 0;
+	n = (n + 1) & 7;
+	snprintf(buf[n], 256, "%s", InfoGet(infobuffer, key).c_str());
+	return buf[n];
+}
+static void E_SetKeyValue(char *infobuffer, const char *key, const char *value) { InfoSet(infobuffer, 512, key, value); }
+static void E_SetClientKeyValue(int clientIndex, char *infobuffer, const char *key, const char *value) { InfoSet(infobuffer, 512, key, value); }
+static int E_IsMapValid(const char *) { return 1; }
+static void E_StaticDecal(const float *, int, int, int) {}
+static int E_PrecacheGeneric(const char *) { return 0; }
+static int E_GetPlayerUserId(edict_t *e) { int i = E_IndexOfEdict(e); return (i >= 1 && i <= MAX_PLAYERS && g_player[i].inUse) ? g_player[i].userid : -1; }
+static void E_BuildSoundMsg(edict_t *, int, const char *, float, float, int, int, int, int, const float *, edict_t *) {}
+static int E_IsDedicatedServer() { return 1; }
+static cvar_t *E_CVarGetPointer2(const char *n) { return E_CVarGetPointer(n); }
+static unsigned int E_GetPlayerWONId(edict_t *) { return 0; }
+static void E_Info_RemoveKey(char *, const char *) {}
+static const char *E_GetPhysicsKeyValue(const edict_t *, const char *) { return ""; }
+static void E_SetPhysicsKeyValue(const edict_t *, const char *, const char *) {}
+static const char *E_GetPhysicsInfoString(const edict_t *) { return ""; }
+static unsigned short E_PrecacheEvent(int, const char *) { return 1; }
+static void E_PlaybackEvent(int flags, const edict_t *pInvoker, unsigned short eventindex, float delay, float *origin, float *angles, float fparam1, float fparam2, int iparam1, int iparam2, int bparam1, int bparam2)
+{
+	ROUTE_VOID(pfnPlaybackEvent, flags, pInvoker, eventindex, delay, origin, angles, fparam1, fparam2, iparam1, iparam2, bparam1, bparam2);
+}
+static unsigned char *E_SetFatPVS(float *) { return nullptr; }
+static unsigned char *E_SetFatPAS(float *) { return nullptr; }
+static int E_CheckVisibility(const edict_t *, unsigned char *) { return 1; }
+static void E_DeltaSetField(struct delta_s *, const char *) {}
+static void E_DeltaUnsetField(struct delta_s *, const char *) {}
+static void E_DeltaAddEncoder(const char *, void (*)(struct delta_s *, const unsigned char *, const unsigned char *)) {}
+static int E_GetCurrentPlayer() { return -1; }
+static int E_CanSkipPlayer(const edict_t *) { return 0; }
+static int E_DeltaFindField(struct delta_s *, const char *) { return -1; }
+static void E_DeltaSetFieldByIndex(struct delta_s *, int) {}
+static void E_DeltaUnsetFieldByIndex(struct delta_s *, int) {}
+static void E_SetGroupMask(int, int) {}
+static int E_CreateInstancedBaseline(int, struct entity_state_s *) { return 0; }
+static void E_Cvar_DirectSet(struct cvar_s *var, const char *value) { var->string = strdup(value); var->value = atof(value); }
+static void E_ForceUnmodified(FORCE_TYPE, float *, float *, const char *) {}
+static void E_GetPlayerStats(const edict_t *, int *ping, int *loss) { *ping = 0; *loss = 0; }
+static void E_AddServerCommand(const char *cmd_name, void (*function)(void)) { g_commands[cmd_name] = function; }
+static qboolean E_Voice_GetClientListening(int, int) { return 1; }
+static qboolean E_Voice_SetClientListening(int, int, qboolean) { return 1; }
+static const char *E_GetPlayerAuthId(edict_t *e) { return "BOT"; }
+static void *E_SequenceGet(const char *, const char *) { return nullptr; }
+static void *E_SequencePickSentence(const char *, int, int *) { return nullptr; }
+static int E_GetFileSize(const char *filename)
+{
+	struct stat st;
+	std::string path = g_gameDir + "/" + filename;
+	if (stat(path.c_str(), &st) != 0) return -1;
+	return (int)st.st_size;
+}
+static unsigned int E_GetApproxWavePlayLen(const char *) { return 0; }
+static int E_IsCareerMatch() { return 0; }
+static int E_GetLocalizedStringLength(const char *) { return 0; }
+static void E_RegisterTutorMessageShown(int) {}
+static int E_GetTimesTutorMessageShown(int) { return 0; }
+static void E_ProcessTutorMessageDecayBuffer(int *, int) {}
+static void E_ConstructTutorMessageDecayBuffer(int *, int) {}
+static void E_ResetTutorMessageDecayData() {}
+static void E_QueryClientCvarValue(const edict_t *, const char *) {}
+static void E_QueryClientCvarValue2(const edict_t *, const char *, int) {}
+static int E_CheckParm(char *, char **) { return 0; }
+
+// generic stubs for anything not implemented: report once
+template <int N>
+static int E_Unimplemented()
+{
+	static bool warned = false;
+	if (!warned) { warned = true; printf("[harness] unimplemented engine function #%d called\n", N); }
+	return 0;
+}
+template <int... I> struct Seq {};
+template <int N, int... I> struct MakeSeq : MakeSeq<N - 1, N - 1, I...> {};
+template <int... I> struct MakeSeq<0, I...> { typedef Seq<I...> type; };
+template <int... I> static void FillStubs(void **table, Seq<I...>) { void *stubs[] = { (void *)&E_Unimplemented<I>... }; for (size_t i = 0; i < sizeof(stubs) / sizeof(stubs[0]); i++) table[i] = stubs[i]; }
+
+static void BuildEngineTable()
+{
+	const int count = sizeof(enginefuncs_t) / sizeof(void *);
+	FillStubs((void **)&g_eng, MakeSeq<count>::type());
+
+	enginefuncs_t &e = g_eng;
+	e.pfnPrecacheModel = (int (*)(char *))E_PrecacheModel;
+	e.pfnPrecacheSound = (int (*)(char *))E_PrecacheSound;
+	e.pfnSetModel = E_SetModel;
+	e.pfnModelIndex = E_ModelIndex;
+	e.pfnSetSize = E_SetSize;
+	e.pfnChangeLevel = (void (*)(char *, char *))E_ChangeLevel;
+	e.pfnVecToYaw = E_VecToYaw;
+	e.pfnVecToAngles = E_VecToAngles;
+	e.pfnMoveToOrigin = E_MoveToOrigin;
+	e.pfnChangeYaw = E_ChangeYaw;
+	e.pfnChangePitch = E_ChangePitch;
+	e.pfnFindEntityByString = E_FindEntityByString;
+	e.pfnGetEntityIllum = E_GetEntityIllum;
+	e.pfnFindEntityInSphere = E_FindEntityInSphere;
+	e.pfnFindClientInPVS = E_FindClientInPVS;
+	e.pfnEntitiesInPVS = E_EntitiesInPVS;
+	e.pfnMakeVectors = E_MakeVectors;
+	e.pfnAngleVectors = E_AngleVectors;
+	e.pfnCreateEntity = E_CreateEntity;
+	e.pfnRemoveEntity = E_RemoveEntity;
+	e.pfnCreateNamedEntity = E_CreateNamedEntity;
+	e.pfnMakeStatic = E_MakeStatic;
+	e.pfnEntIsOnFloor = E_EntIsOnFloor;
+	e.pfnDropToFloor = E_DropToFloor;
+	e.pfnWalkMove = E_WalkMove;
+	e.pfnSetOrigin = E_SetOrigin;
+	e.pfnEmitSound = E_EmitSound;
+	e.pfnEmitAmbientSound = E_EmitAmbientSound;
+	e.pfnTraceLine = E_TraceLine;
+	e.pfnTraceToss = E_TraceToss;
+	e.pfnTraceMonsterHull = E_TraceMonsterHull;
+	e.pfnTraceHull = E_TraceHull;
+	e.pfnTraceModel = E_TraceModel;
+	e.pfnTraceTexture = E_TraceTexture;
+	e.pfnTraceSphere = E_TraceSphere;
+	e.pfnGetAimVector = E_GetAimVector;
+	e.pfnServerCommand = (void (*)(char *))E_ServerCommand;
+	e.pfnServerExecute = E_ServerExecute;
+	e.pfnClientCommand = (void (*)(edict_t *, char *, ...))E_ClientCommand;
+	e.pfnParticleEffect = E_ParticleEffect;
+	e.pfnLightStyle = (void (*)(int, char *))E_LightStyle;
+	e.pfnDecalIndex = E_DecalIndex;
+	e.pfnPointContents = E_PointContents;
+	e.pfnMessageBegin = E_MessageBegin;
+	e.pfnMessageEnd = E_MessageEnd;
+	e.pfnWriteByte = E_WriteByte;
+	e.pfnWriteChar = E_WriteChar;
+	e.pfnWriteShort = E_WriteShort;
+	e.pfnWriteLong = E_WriteLong;
+	e.pfnWriteAngle = E_WriteAngle;
+	e.pfnWriteCoord = E_WriteCoord;
+	e.pfnWriteString = E_WriteString;
+	e.pfnWriteEntity = E_WriteEntity;
+	e.pfnCVarRegister = E_CVarRegister;
+	e.pfnCVarGetFloat = E_CVarGetFloat;
+	e.pfnCVarGetString = E_CVarGetString;
+	e.pfnCVarSetFloat = E_CVarSetFloat;
+	e.pfnCVarSetString = E_CVarSetString;
+	e.pfnAlertMessage = E_AlertMessage;
+	e.pfnEngineFprintf = E_EngineFprintf;
+	e.pfnPvAllocEntPrivateData = E_PvAllocEntPrivateData;
+	e.pfnPvEntPrivateData = E_PvEntPrivateData;
+	e.pfnFreeEntPrivateData = E_FreeEntPrivateData;
+	e.pfnSzFromIndex = E_SzFromIndex;
+	e.pfnAllocString = E_AllocString;
+	e.pfnGetVarsOfEnt = E_GetVarsOfEnt;
+	e.pfnPEntityOfEntOffset = E_PEntityOfEntOffset;
+	e.pfnEntOffsetOfPEntity = E_EntOffsetOfPEntity;
+	e.pfnIndexOfEdict = E_IndexOfEdict;
+	e.pfnPEntityOfEntIndex = E_PEntityOfEntIndex;
+	e.pfnFindEntityByVars = E_FindEntityByVars;
+	e.pfnGetModelPtr = E_GetModelPtr;
+	e.pfnRegUserMsg = E_RegUserMsg;
+	e.pfnAnimationAutomove = E_AnimationAutomove;
+	e.pfnGetBonePosition = E_GetBonePosition;
+	e.pfnFunctionFromName = E_FunctionFromName;
+	e.pfnNameForFunction = E_NameForFunction;
+	e.pfnClientPrintf = E_ClientPrintf;
+	e.pfnServerPrint = E_ServerPrint;
+	e.pfnCmd_Args = E_Cmd_Args;
+	e.pfnCmd_Argv = E_Cmd_Argv;
+	e.pfnCmd_Argc = E_Cmd_Argc;
+	e.pfnGetAttachment = E_GetAttachment;
+	e.pfnCRC32_Init = E_CRC32_Init;
+	e.pfnCRC32_ProcessBuffer = E_CRC32_ProcessBuffer;
+	e.pfnCRC32_ProcessByte = E_CRC32_ProcessByte;
+	e.pfnCRC32_Final = E_CRC32_Final;
+	e.pfnRandomLong = E_RandomLong;
+	e.pfnRandomFloat = E_RandomFloat;
+	e.pfnSetView = E_SetView;
+	e.pfnTime = E_Time;
+	e.pfnCrosshairAngle = E_CrosshairAngle;
+	e.pfnLoadFileForMe = (byte *(*)(char *, int *))E_LoadFileForMe;
+	e.pfnFreeFile = E_FreeFile;
+	e.pfnEndSection = E_EndSection;
+	e.pfnCompareFileTime = (int (*)(char *, char *, int *))E_CompareFileTime;
+	e.pfnGetGameDir = E_GetGameDir;
+	e.pfnCvar_RegisterVariable = E_Cvar_RegisterVariable;
+	e.pfnFadeClientVolume = E_FadeClientVolume;
+	e.pfnSetClientMaxspeed = E_SetClientMaxspeed;
+	e.pfnCreateFakeClient = E_CreateFakeClient;
+	e.pfnRunPlayerMove = E_RunPlayerMove;
+	e.pfnNumberOfEntities = E_NumberOfEntities;
+	e.pfnGetInfoKeyBuffer = E_GetInfoKeyBuffer;
+	e.pfnInfoKeyValue = (char *(*)(char *, char *))E_InfoKeyValue;
+	e.pfnSetKeyValue = (void (*)(char *, char *, char *))E_SetKeyValue;
+	e.pfnSetClientKeyValue = (void (*)(int, char *, char *, char *))E_SetClientKeyValue;
+	e.pfnIsMapValid = (int (*)(char *))E_IsMapValid;
+	e.pfnStaticDecal = E_StaticDecal;
+	e.pfnPrecacheGeneric = (int (*)(char *))E_PrecacheGeneric;
+	e.pfnGetPlayerUserId = E_GetPlayerUserId;
+	e.pfnBuildSoundMsg = E_BuildSoundMsg;
+	e.pfnIsDedicatedServer = E_IsDedicatedServer;
+	e.pfnCVarGetPointer = E_CVarGetPointer2;
+	e.pfnGetPlayerWONId = E_GetPlayerWONId;
+	e.pfnInfo_RemoveKey = E_Info_RemoveKey;
+	e.pfnGetPhysicsKeyValue = E_GetPhysicsKeyValue;
+	e.pfnSetPhysicsKeyValue = E_SetPhysicsKeyValue;
+	e.pfnGetPhysicsInfoString = E_GetPhysicsInfoString;
+	e.pfnPrecacheEvent = E_PrecacheEvent;
+	e.pfnPlaybackEvent = E_PlaybackEvent;
+	e.pfnSetFatPVS = E_SetFatPVS;
+	e.pfnSetFatPAS = E_SetFatPAS;
+	e.pfnCheckVisibility = E_CheckVisibility;
+	e.pfnDeltaSetField = E_DeltaSetField;
+	e.pfnDeltaUnsetField = E_DeltaUnsetField;
+	e.pfnDeltaAddEncoder = E_DeltaAddEncoder;
+	e.pfnGetCurrentPlayer = E_GetCurrentPlayer;
+	e.pfnCanSkipPlayer = E_CanSkipPlayer;
+	e.pfnDeltaFindField = E_DeltaFindField;
+	e.pfnDeltaSetFieldByIndex = E_DeltaSetFieldByIndex;
+	e.pfnDeltaUnsetFieldByIndex = E_DeltaUnsetFieldByIndex;
+	e.pfnSetGroupMask = E_SetGroupMask;
+	e.pfnCreateInstancedBaseline = E_CreateInstancedBaseline;
+	e.pfnCvar_DirectSet = E_Cvar_DirectSet;
+	e.pfnForceUnmodified = E_ForceUnmodified;
+	e.pfnGetPlayerStats = E_GetPlayerStats;
+	e.pfnAddServerCommand = (void (*)(char *, void (*)(void)))E_AddServerCommand;
+	e.pfnVoice_GetClientListening = E_Voice_GetClientListening;
+	e.pfnVoice_SetClientListening = E_Voice_SetClientListening;
+	e.pfnGetPlayerAuthId = E_GetPlayerAuthId;
+	e.pfnSequenceGet = E_SequenceGet;
+	e.pfnSequencePickSentence = E_SequencePickSentence;
+	e.pfnGetFileSize = E_GetFileSize;
+	e.pfnGetApproxWavePlayLen = E_GetApproxWavePlayLen;
+	e.pfnIsCareerMatch = E_IsCareerMatch;
+	e.pfnGetLocalizedStringLength = E_GetLocalizedStringLength;
+	e.pfnRegisterTutorMessageShown = E_RegisterTutorMessageShown;
+	e.pfnGetTimesTutorMessageShown = E_GetTimesTutorMessageShown;
+	e.ProcessTutorMessageDecayBuffer = E_ProcessTutorMessageDecayBuffer;
+	e.ConstructTutorMessageDecayBuffer = E_ConstructTutorMessageDecayBuffer;
+	e.ResetTutorMessageDecayData = E_ResetTutorMessageDecayData;
+	e.pfnQueryClientCvarValue = E_QueryClientCvarValue;
+	e.pfnQueryClientCvarValue2 = E_QueryClientCvarValue2;
+	e.pfnCheckParm = E_CheckParm;
+}
+
+// ---------------------------------------------------------------------------
+// console
+// ---------------------------------------------------------------------------
+static void Tokenize(const std::string &line)
+{
+	g_argv.clear();
+	g_args.clear();
+	size_t i = 0;
+	while (i < line.size())
+	{
+		while (i < line.size() && isspace((unsigned char)line[i])) i++;
+		if (i >= line.size()) break;
+		std::string tok;
+		if (line[i] == '"')
+		{
+			i++;
+			while (i < line.size() && line[i] != '"') tok += line[i++];
+			i++;
+		}
+		else
+		{
+			while (i < line.size() && !isspace((unsigned char)line[i])) tok += line[i++];
+		}
+		if (g_argv.size() == 1) g_args = line.substr(line.find(g_argv[0]) + g_argv[0].size() + 1);
+		g_argv.push_back(tok);
+	}
+}
+
+static void Game_ClientDisconnect(edict_t *e);
+
+static void ExecuteCommandString(const std::string &raw)
+{
+	std::string line = raw;
+	while (!line.empty() && (line.back() == '\n' || line.back() == ';')) line.pop_back();
+	Tokenize(line);
+	if (g_argv.empty()) return;
+
+	if (g_argv[0] == "kick" && g_argv.size() > 1 && g_argv[1][0] == '#')
+	{
+		int uid = atoi(g_argv[1].c_str() + 1);
+		for (int i = 1; i <= MAX_PLAYERS; i++)
+			if (g_player[i].inUse && g_player[i].userid == uid)
+				Game_ClientDisconnect(&g_edicts[i]);
+		return;
+	}
+
+	auto it = g_commands.find(g_argv[0]);
+	if (it != g_commands.end()) { it->second(); return; }
+
+	auto cv = g_cvars.find(g_argv[0]);
+	if (cv != g_cvars.end())
+	{
+		if (g_argv.size() > 1) E_CVarSetString(g_argv[0].c_str(), g_argv[1].c_str());
+		else printf("\"%s\" is \"%s\"\n", cv->second->name, cv->second->string);
+		return;
+	}
+
+	printf("[harness] unknown command: %s\n", line.c_str());
+}
+
+static void Console(const char *cmd)
+{
+	printf("] %s\n", cmd);
+	E_ServerCommand(cmd);
+	E_ServerExecute();
+}
+
+// ---------------------------------------------------------------------------
+// fake game DLL
+// ---------------------------------------------------------------------------
+static const int WEAPON_CROWBAR = 1, WEAPON_MP5 = 4;
+
+static void SendCurWeapon(int i)
+{
+	PlayerState &ps = g_player[i];
+	E_MessageBegin(MSG_ONE, MSG_CURWEAPON, nullptr, &g_edicts[i]);
+	E_WriteByte(1);
+	E_WriteByte(ps.activeWeapon);
+	E_WriteByte(ps.activeWeapon == WEAPON_MP5 ? ps.clip : 255);
+	E_MessageEnd();
+}
+
+static void SendAmmo(int i)
+{
+	E_MessageBegin(MSG_ONE, MSG_AMMOX, nullptr, &g_edicts[i]);
+	E_WriteByte(2);
+	E_WriteByte(g_player[i].ammo);
+	E_MessageEnd();
+}
+
+static void SendWeaponList(int i)
+{
+	struct { const char *name; int ammo1, max1, slot, pos, id; } list[] = {
+		{ "weapon_crowbar", -1, -1, 0, 0, WEAPON_CROWBAR },
+		{ "weapon_9mmAR", 2, 250, 2, 0, WEAPON_MP5 },
+	};
+	for (auto &w : list)
+	{
+		E_MessageBegin(MSG_ONE, MSG_WEAPONLIST, nullptr, &g_edicts[i]);
+		E_WriteString(w.name);
+		E_WriteByte(w.ammo1); E_WriteByte(w.max1);
+		E_WriteByte(-1); E_WriteByte(-1);
+		E_WriteByte(w.slot); E_WriteByte(w.pos); E_WriteByte(w.id); E_WriteByte(0);
+		E_MessageEnd();
+	}
+}
+
+static std::vector<Vector> g_spawns;
+
+static void SpawnPlayer(int i)
+{
+	edict_t *e = &g_edicts[i];
+	PlayerState &ps = g_player[i];
+
+	Vector spot = g_spawns[rand() % g_spawns.size()];
+	e->v.classname = E_AllocString("player");
+	e->v.health = 100;
+	e->v.max_health = 100;
+	e->v.deadflag = DEAD_NO;
+	e->v.solid = SOLID_SLIDEBOX;
+	e->v.movetype = MOVETYPE_WALK;
+	e->v.takedamage = DAMAGE_AIM;
+	e->v.flags |= FL_ONGROUND;
+	e->v.mins = Vector(-16, -16, -36);
+	e->v.maxs = Vector(16, 16, 36);
+	e->v.view_ofs = Vector(0, 0, 28);
+	e->v.weapons = (1 << WEAPON_CROWBAR) | (1 << WEAPON_MP5);
+	e->v.fov = 90;
+	e->v.angles = e->v.v_angle = Vector(0, (float)(rand() % 360), 0);
+	e->v.velocity = Vector(0, 0, 0);
+	E_SetOrigin(e, spot);
+
+	if (g_teamplay)
+		e->v.team = (i % 2) + 1;
+
+	ps.activeWeapon = WEAPON_MP5;
+	ps.clip = 50;
+	ps.ammo = 150;
+	ps.lastPos = spot;
+
+	SendCurWeapon(i);
+	SendAmmo(i);
+}
+
+static qboolean Game_ClientConnect(edict_t *, const char *, const char *, char[128]) { return TRUE; }
+
+static void Game_ClientPutInServer(edict_t *e)
+{
+	int i = E_IndexOfEdict(e);
+	SendWeaponList(i);
+	SpawnPlayer(i);
+
+	if (g_plugDllPost.pfnClientPutInServer)
+		g_plugDllPost.pfnClientPutInServer(e);
+}
+
+static void Game_ClientDisconnect(edict_t *e)
+{
+	if (g_plugDll.pfnClientDisconnect)
+		g_plugDll.pfnClientDisconnect(e);
+
+	int i = E_IndexOfEdict(e);
+	g_player[i].inUse = false;
+	e->v.flags = 0;
+	e->v.solid = SOLID_NOT;
+	e->v.netname = 0;
+	e->serialnumber++;
+}
+
+static void Game_ClientCommand(edict_t *e)
+{
+	int i = E_IndexOfEdict(e);
+	const char *cmd = E_Cmd_Argv(0);
+	if (!strcmp(cmd, "weapon_crowbar")) { g_player[i].activeWeapon = WEAPON_CROWBAR; SendCurWeapon(i); }
+	else if (!strcmp(cmd, "weapon_9mmAR")) { g_player[i].activeWeapon = WEAPON_MP5; SendCurWeapon(i); }
+}
+
+static void Game_ClientKill(edict_t *e) { e->v.health = 0; e->v.deadflag = DEAD_DEAD; }
+
+static void Kill(int victim, int killer)
+{
+	edict_t *v = &g_edicts[victim];
+	v->v.health = 0;
+	v->v.deadflag = DEAD_DEAD;
+	v->v.solid = SOLID_NOT;
+	v->v.takedamage = DAMAGE_NO;
+	g_player[victim].deathTime = g_time;
+	g_player[victim].deaths++;
+	if (killer) g_player[killer].kills++;
+
+	E_MessageBegin(MSG_ALL, MSG_DEATHMSG, nullptr, nullptr);
+	E_WriteByte(killer);
+	E_WriteByte(victim);
+	E_WriteString("9mmAR");
+	E_MessageEnd();
+}
+
+static void FireWeapon(int i)
+{
+	edict_t *e = &g_edicts[i];
+	PlayerState &ps = g_player[i];
+	if (g_time < ps.nextFire)
+		return;
+
+	if (ps.activeWeapon == WEAPON_MP5)
+	{
+		if (ps.clip <= 0) return;
+		ps.clip--;
+		ps.nextFire = g_time + 0.1f;
+		SendCurWeapon(i);
+	}
+	else
+	{
+		ps.nextFire = g_time + 0.5f;
+	}
+
+	ps.shotsFired++;
+	E_EmitSound(e, CHAN_WEAPON, ps.activeWeapon == WEAPON_MP5 ? "weapons/hks1.wav" : "weapons/cbar_miss1.wav", 1.0f, ATTN_NORM, 0, 100);
+
+	E_MakeVectors(e->v.v_angle + e->v.punchangle);
+	Vector src = e->v.origin + e->v.view_ofs;
+	float range = ps.activeWeapon == WEAPON_MP5 ? 8192.0f : 48.0f;
+	// a bit of spread
+	Vector dir = g_globals.v_forward + g_globals.v_right * E_RandomFloat(-0.03f, 0.03f) + g_globals.v_up * E_RandomFloat(-0.03f, 0.03f);
+	TraceResult tr;
+	E_TraceLine(src, src + dir * range, 0, e, &tr);
+
+	if (tr.pHit && tr.pHit != &g_edicts[0])
+	{
+		int v = E_IndexOfEdict(tr.pHit);
+		if (v >= 1 && v <= MAX_PLAYERS && tr.pHit->v.deadflag == DEAD_NO)
+		{
+			ps.shotsHit++;
+			if (g_teamplay && tr.pHit->v.team == e->v.team)
+			{
+				g_teamHits++;	// friendly fire off: no damage
+				return;
+			}
+			g_enemyHits++;
+			float dmg = ps.activeWeapon == WEAPON_MP5 ? 8.0f : 10.0f;
+			tr.pHit->v.health -= dmg;
+			tr.pHit->v.dmg_take += dmg;
+			tr.pHit->v.dmg_inflictor = e;
+			if (tr.pHit->v.health <= 0)
+				Kill(v, i);
+		}
+	}
+}
+
+static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmove, float sidemove, float upmove, unsigned short buttons, byte impulse, byte msec)
+{
+	int i = E_IndexOfEdict(e);
+	PlayerState &ps = g_player[i];
+	float dt = msec / 1000.0f;
+
+	e->v.v_angle = viewangles;
+	e->v.button = buttons;
+
+	if (e->v.deadflag != DEAD_NO)
+	{
+		bool pressed = (buttons & (IN_ATTACK | IN_ATTACK2 | IN_JUMP | IN_USE)) != 0;
+		if (g_time - ps.deathTime > 1.0f && pressed && !ps.attackHeld)
+			SpawnPlayer(i);
+
+		ps.attackHeld = pressed;
+		return;
+	}
+	ps.attackHeld = (buttons & IN_ATTACK) != 0;
+
+	// physics
+	if (buttons & IN_DUCK) { e->v.flags |= FL_DUCKING; e->v.view_ofs = Vector(0, 0, 12); }
+	else { e->v.flags &= ~FL_DUCKING; e->v.view_ofs = Vector(0, 0, 28); }
+
+	float maxspeed = 270.0f;
+	if (e->v.flags & FL_DUCKING) maxspeed *= 0.333f;
+	E_MakeVectors(Vector(0, e->v.v_angle.y, 0));
+	Vector wish = g_globals.v_forward * forwardmove + g_globals.v_right * sidemove;
+	wish.z = 0;
+	float speed = wish.Length();
+	if (speed > maxspeed) { wish = wish * (maxspeed / speed); }
+	e->v.velocity.x = wish.x;
+	e->v.velocity.y = wish.y;
+
+	Vector start = e->v.origin;
+	Vector end = start + e->v.velocity * dt;
+	TraceResult tr;
+	E_TraceHull(start, end, 0, 1, e, &tr);
+	Vector newPos = tr.vecEndPos;
+	if (tr.flFraction < 1.0f)
+	{
+		// slide
+		Vector rest = end - tr.vecEndPos;
+		rest = rest - tr.vecPlaneNormal * DotProduct(rest, tr.vecPlaneNormal);
+		TraceResult tr2;
+		E_TraceHull(tr.vecEndPos, tr.vecEndPos + rest, 0, 1, e, &tr2);
+		newPos = tr2.vecEndPos;
+
+		if (g_plugDll.pfnTouch && tr.pHit && tr.pHit != &g_edicts[0])
+			g_plugDll.pfnTouch(e, tr.pHit);
+	}
+	newPos.z = 36.0f;	// flat floor
+	ps.distanceMoved += (newPos - e->v.origin).Length2D();
+	E_SetOrigin(e, newPos);
+	e->v.flags |= FL_ONGROUND;
+	e->v.angles = Vector(e->v.v_angle.x / -3.0f, e->v.v_angle.y, 0);
+
+	if (buttons & IN_RELOAD && ps.activeWeapon == WEAPON_MP5 && ps.clip < 50 && ps.ammo > 0)
+	{
+		int take = std::min(50 - ps.clip, ps.ammo);
+		ps.clip += take; ps.ammo -= take;
+		SendCurWeapon(i); SendAmmo(i);
+	}
+
+	if (buttons & IN_ATTACK)
+		FireWeapon(i);
+}
+
+// ---------------------------------------------------------------------------
+// mutil
+// ---------------------------------------------------------------------------
+static qboolean M_CallGameEntity(plid_t, const char *entStr, entvars_t *pev) { pev->classname = E_AllocString(entStr); return TRUE; }
+static int M_GetUserMsgID(plid_t, const char *name, int *size)
+{
+	if (size) *size = -1;
+	if (!strcmp(name, "WeaponList")) return MSG_WEAPONLIST;
+	if (!strcmp(name, "CurWeapon")) return MSG_CURWEAPON;
+	if (!strcmp(name, "AmmoX")) return MSG_AMMOX;
+	if (!strcmp(name, "DeathMsg")) return MSG_DEATHMSG;
+	if (!strcmp(name, "SayText")) return MSG_SAYTEXT;
+	if (!strcmp(name, "TextMsg")) return MSG_TEXTMSG;
+	return 0;
+}
+static void M_Log(plid_t, const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); printf("\n"); }
+
+// ---------------------------------------------------------------------------
+// main
+// ---------------------------------------------------------------------------
+static void RunFrames(float seconds, float frameTime, std::function<void()> perSecond = nullptr)
+{
+	int frames = (int)(seconds / frameTime);
+	float nextReport = g_time + 1.0f;
+	for (int f = 0; f < frames; f++)
+	{
+		g_time += frameTime;
+		g_globals.time = g_time;
+		g_globals.frametime = frameTime;
+
+		if (g_plugDll.pfnStartFrame) { g_metaGlobals.mres = MRES_IGNORED; g_plugDll.pfnStartFrame(); }
+		E_ServerExecute();
+
+		if (perSecond && g_time >= nextReport) { nextReport += 1.0f; perSecond(); }
+	}
+}
+
+int main(int argc, char **argv)
+{
+	const char *plugin = argc > 1 ? argv[1] : "./tsugibot_mm_i386.so";
+	g_verbose = getenv("HARNESS_VERBOSE") != nullptr;
+	srand(1234);
+
+	mkdir(g_gameDir.c_str(), 0755);
+	mkdir((g_gameDir + "/maps").c_str(), 0755);
+
+	BuildWorld();
+	BuildEngineTable();
+
+	memset(&g_globals, 0, sizeof(g_globals));
+	g_globals.maxClients = MAX_PLAYERS;
+	g_globals.maxEntities = MAX_EDICTS;
+	g_globals.pStringBase = nullptr;
+	g_globals.time = g_time;
+	g_globals.mapname = E_AllocString("harness_box");
+	g_globals.deathmatch = 1;
+
+	memset(g_edicts, 0, sizeof(g_edicts));
+	g_edicts[0].v.classname = E_AllocString("worldspawn");
+	for (int i = 1; i < MAX_EDICTS; i++) g_edicts[i].free = (i > MAX_PLAYERS);
+	g_numEdicts = MAX_PLAYERS + 1;
+
+	// spawn points
+	Vector spawns[] = { Vector(-800, -800, 36), Vector(800, 800, 36), Vector(-800, 800, 36), Vector(800, -800, 36) };
+	for (auto &s : spawns)
+	{
+		edict_t *e = E_CreateEntity();
+		e->v.classname = E_AllocString("info_player_deathmatch");
+		E_SetOrigin(e, s);
+		g_spawns.push_back(s);
+	}
+
+	if (getenv("HARNESS_ISLAND"))
+	{
+		edict_t *e = E_CreateEntity();
+		e->v.classname = E_AllocString("info_player_start");
+		E_SetOrigin(e, Vector(-250, -850, 36));
+	}
+
+	// game dll
+	memset(&g_gameDll, 0, sizeof(g_gameDll));
+	g_gameDll.pfnClientConnect = Game_ClientConnect;
+	g_gameDll.pfnClientPutInServer = Game_ClientPutInServer;
+	g_gameDll.pfnClientDisconnect = Game_ClientDisconnect;
+	g_gameDll.pfnClientCommand = Game_ClientCommand;
+	g_gameDll.pfnClientKill = Game_ClientKill;
+
+	// mutil
+	memset(&g_mutil, 0, sizeof(g_mutil));
+	g_mutil.pfnLogConsole = M_Log;
+	g_mutil.pfnLogMessage = M_Log;
+	g_mutil.pfnLogError = M_Log;
+	g_mutil.pfnLogDeveloper = M_Log;
+	g_mutil.pfnCallGameEntity = M_CallGameEntity;
+	g_mutil.pfnGetUserMsgID = M_GetUserMsgID;
+
+	void *h = dlopen(plugin, RTLD_NOW);
+	if (!h) { printf("dlopen failed: %s\n", dlerror()); return 1; }
+
+	auto pGive = (void (*)(enginefuncs_t *, globalvars_t *))dlsym(h, "GiveFnptrsToDll");
+	auto pQuery = (int (*)(const char *, plugin_info_t **, mutil_funcs_t *))dlsym(h, "Meta_Query");
+	auto pAttach = (int (*)(PLUG_LOADTIME, META_FUNCTIONS *, meta_globals_t *, gamedll_funcs_t *))dlsym(h, "Meta_Attach");
+	auto pDetach = (int (*)(PLUG_LOADTIME, PL_UNLOAD_REASON))dlsym(h, "Meta_Detach");
+	if (!pGive || !pQuery || !pAttach || !pDetach) { printf("missing exports\n"); return 1; }
+
+	pGive(&g_eng, &g_globals);
+	plugin_info_t *info = nullptr;
+	pQuery(META_INTERFACE_VERSION, &info, &g_mutil);
+	printf("[harness] plugin: %s %s (%s)\n", info->name, info->version, info->logtag);
+
+	META_FUNCTIONS mf;
+	memset(&mf, 0, sizeof(mf));
+	if (!pAttach(PT_STARTUP, &mf, &g_metaGlobals, &g_gameDllFuncs)) { printf("attach failed\n"); return 1; }
+
+	int ver = INTERFACE_VERSION;
+	if (mf.pfnGetEntityAPI2) mf.pfnGetEntityAPI2(&g_plugDll, &ver);
+	ver = INTERFACE_VERSION;
+	if (mf.pfnGetEntityAPI2_Post) mf.pfnGetEntityAPI2_Post(&g_plugDllPost, &ver);
+	ver = ENGINE_INTERFACE_VERSION;
+	if (mf.pfnGetEngineFunctions) mf.pfnGetEngineFunctions(&g_plugEng, &ver);
+	ver = ENGINE_INTERFACE_VERSION;
+	if (mf.pfnGetEngineFunctions_Post) mf.pfnGetEngineFunctions_Post(&g_plugEngPost, &ver);
+
+	// map start (no nav file yet)
+	remove((g_gameDir + "/maps/harness_box.nav").c_str());
+	if (g_plugDll.pfnSpawn) g_plugDll.pfnSpawn(&g_edicts[0]);
+	if (g_plugDllPost.pfnServerActivate) g_plugDllPost.pfnServerActivate(g_edicts, g_numEdicts, MAX_PLAYERS);
+
+	const char *mode = argc > 2 ? argv[2] : "full";
+	if (!strcmp(mode, "team"))
+	{
+		g_teamplay = true;
+		g_cvTeamplay.string = (char *)"1";
+		E_CVarRegister(&g_cvTeamplay);
+	}
+
+	Console("tsugibot_about");
+
+	// 1) nav generation: adding a bot with no nav file starts generation
+	Console("tsugibot_add");
+	RunFrames(600.0f, 0.05f);	// generation is time-sliced
+
+	struct stat st;
+	bool navOk = stat((g_gameDir + "/maps/harness_box.nav").c_str(), &st) == 0;
+	printf("[harness] nav file: %s (%ld bytes)\n", navOk ? "written" : "MISSING", navOk ? (long)st.st_size : 0L);
+	if (!navOk) return 2;
+
+	if (!strcmp(mode, "nav"))
+		return 0;
+
+	// 2) bots: free for all
+	{
+		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : "4");
+		Console(q);
+	}
+	RunFrames(3.0f, 0.02f);
+
+	int bots = 0;
+	for (int i = 1; i <= MAX_PLAYERS; i++) if (g_player[i].inUse) bots++;
+	printf("[harness] players in game: %d\n", bots);
+
+	RunFrames(!strcmp(mode, "cmds") ? 10.0f : (getenv("HARNESS_TIME") ? atof(getenv("HARNESS_TIME")) : 120.0f), 0.02f, [&]()
+	{
+		static int lastReport = -1;
+		int interval = getenv("HARNESS_INTERVAL") ? atoi(getenv("HARNESS_INTERVAL")) : 20;
+		if ((int)g_time % interval != 0 || (int)g_time == lastReport) return;
+		lastReport = (int)g_time;
+		static float lastMoved[MAX_PLAYERS + 1];
+		printf("[harness] t=%.0f", g_time);
+		for (int i = 1; i <= MAX_PLAYERS; i++)
+		{
+			if (!g_player[i].inUse) continue;
+			edict_t *e = &g_edicts[i];
+			printf(" | %s +%.0f", STRING(e->v.netname), g_player[i].distanceMoved - lastMoved[i]);
+			lastMoved[i] = g_player[i].distanceMoved;
+			if (!getenv("HARNESS_LONG")) printf(" hp=%.0f pos=(%.0f,%.0f) moved=%.0f shots=%d hits=%d k=%d d=%d", e->v.health, e->v.origin.x, e->v.origin.y,
+				g_player[i].distanceMoved, g_player[i].shotsFired, g_player[i].shotsHit, g_player[i].kills, g_player[i].deaths);
+		}
+		printf("\n");
+	});
+
+	int totalKills = 0, totalMoved = 0, totalShots = 0;
+	for (int i = 1; i <= MAX_PLAYERS; i++)
+	{
+		if (!g_player[i].inUse) continue;
+		totalKills += g_player[i].kills;
+		totalMoved += (int)g_player[i].distanceMoved;
+		totalShots += g_player[i].shotsFired;
+	}
+	printf("[harness] totals: kills=%d shots=%d distance=%d enemyHits=%d teammateHits=%d\n", totalKills, totalShots, totalMoved, g_enemyHits, g_teamHits);
+
+	// 3) console commands and teardown
+	if (!strcmp(mode, "cmds"))
+	{
+		const char *cmds[] = { "tsugibot_memory_usage", "tsugibot_kill", "tsugibot_add Gordon", "tsugibot_nav_save", "tsugibot_nav_load",
+			"tsugibot_nav_check_consistency", "tsugibot_nav_analyze", "tsugibot_kick Gordon", "tsugibot_nav_use_place", "tsugibot_difficulty 3", "tsugibot_add" };
+		for (const char *c : cmds) { Console(c); RunFrames(2.0f, 0.02f); }
+		RunFrames(30.0f, 0.02f);
+		int n = 0;
+		for (int i = 1; i <= MAX_PLAYERS; i++) if (g_player[i].inUse) { n++; printf("[harness] in game: %s\n", STRING(g_edicts[i].v.netname)); }
+	}
+	Console("tsugibot_kick all");
+	RunFrames(1.0f, 0.02f);
+	int left = 0;
+	for (int i = 1; i <= MAX_PLAYERS; i++) if (g_player[i].inUse) left++;
+	printf("[harness] players after kick: %d\n", left);
+
+	if (g_plugDll.pfnServerDeactivate) g_plugDll.pfnServerDeactivate();
+	pDetach(PT_ANYTIME, PNL_CMD_FORCED);
+	printf("[harness] detached cleanly\n");
+
+	bool pass = !strcmp(mode, "cmds") || (totalKills > 0 && totalMoved > 1000 && totalShots > 0);
+	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
+	return pass ? 0 : 3;
+}

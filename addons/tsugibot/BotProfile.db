@@ -1,0 +1,170 @@
+//----------------------------------------------------------------------------
+// BotProfile.db - TsugiBot personalities
+//
+// Same format as the Counter-Strike: Condition Zero bot profile file:
+//
+//   Default ... End          values every bot starts from
+//   Template <Name> ... End  reusable sets of values
+//   <Template>[+<Template>...] <BotName> ... End
+//
+// Attributes:
+//   Skill            0-100   aim, reaction to noises, peripheral vision
+//   Aggression       0-100   how eagerly it fights, how far it chases
+//   Teamwork         0-100   how often it follows human teammates
+//   ReactionTime     seconds before it "sees" a new enemy
+//   AttackDelay      seconds before it starts shooting at a new enemy
+//   WeaponPreference weapon entity names, best first ("weapon_" is optional).
+//                    Several lines are allowed. Unknown names are ignored, so
+//                    one file can list weapons of several mods.
+//   Skin             player model to use (team games pick teams by model)
+//   Difficulty       EASY, NORMAL, HARD, EXPERT; join several with "+".
+//                    "tsugibot_difficulty" picks bots whose list contains it.
+//
+// Counter-Strike attributes (Cost, VoicePitch, VoiceBank, Team) are accepted
+// and ignored, so a CS:CZ BotProfile.db also loads.
+//----------------------------------------------------------------------------
+
+Default
+	Skill = 50
+	Aggression = 50
+	Teamwork = 75
+	ReactionTime = 0.3
+	AttackDelay = 0
+	WeaponPreference = none
+	Difficulty = NORMAL
+End
+
+//----------------------------------------------------------------------------
+// Templates
+//----------------------------------------------------------------------------
+
+Template Rookie
+	Skill = 15
+	Aggression = 30
+	ReactionTime = 0.6
+	AttackDelay = 0.6
+	Difficulty = EASY
+End
+
+Template Regular
+	Skill = 45
+	Aggression = 50
+	ReactionTime = 0.4
+	AttackDelay = 0.25
+	Difficulty = NORMAL
+End
+
+Template Veteran
+	Skill = 75
+	Aggression = 70
+	ReactionTime = 0.25
+	AttackDelay = 0.1
+	Difficulty = HARD
+End
+
+Template Elite
+	Skill = 100
+	Aggression = 90
+	ReactionTime = 0.15
+	AttackDelay = 0
+	Difficulty = EXPERT
+End
+
+// weapon tastes (Half-Life deathmatch names)
+Template Rifleman
+	WeaponPreference = weapon_9mmAR
+	WeaponPreference = weapon_shotgun
+	WeaponPreference = weapon_357
+End
+
+Template Brawler
+	WeaponPreference = weapon_shotgun
+	WeaponPreference = weapon_9mmAR
+	WeaponPreference = weapon_crowbar
+End
+
+Template Marksman
+	WeaponPreference = weapon_crossbow
+	WeaponPreference = weapon_357
+	WeaponPreference = weapon_9mmAR
+End
+
+Template Demolition
+	WeaponPreference = weapon_rpg
+	WeaponPreference = weapon_egon
+	WeaponPreference = weapon_gauss
+	WeaponPreference = weapon_9mmAR
+End
+
+//----------------------------------------------------------------------------
+// Bots
+//----------------------------------------------------------------------------
+
+Rookie+Rifleman Alder
+End
+
+Rookie+Brawler Birch
+	Aggression = 60
+End
+
+Rookie+Marksman Cedar
+	Teamwork = 40
+End
+
+Rookie+Demolition Dune
+End
+
+Regular+Rifleman Ember
+End
+
+Regular+Brawler Flint
+	Aggression = 75
+End
+
+Regular+Marksman Grove
+	Aggression = 35
+End
+
+Regular+Demolition Hollow
+End
+
+Regular+Rifleman Iron
+	Teamwork = 95
+End
+
+Regular+Brawler Jasper
+End
+
+Veteran+Rifleman Kestrel
+End
+
+Veteran+Marksman Lark
+	Aggression = 40
+End
+
+Veteran+Demolition Moss
+End
+
+Veteran+Brawler Nettle
+	Aggression = 90
+End
+
+Veteran+Rifleman Onyx
+	Teamwork = 30
+End
+
+Elite+Rifleman Pike
+End
+
+Elite+Marksman Quarry
+End
+
+Elite+Demolition Rook
+End
+
+Elite+Brawler Slate
+End
+
+Elite+Rifleman Thorn
+	Difficulty = HARD+EXPERT
+End
