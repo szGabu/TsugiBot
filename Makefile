@@ -1,6 +1,16 @@
 # Makefile for TsugiBot, a Metamod-P bot plugin built on the ReGameDLL_CS
 # CSBot AI.
 #
+# The same binary also loads as an AMX Mod X module (it exports AMXX_Query,
+# AMXX_Attach and AMXX_Detach next to the Meta_* functions). AMXX wants
+# module files named *_amxx: copy it to
+#   addons/amxmodx/modules/tsugibot_amxx_i386.so  (Linux)
+#   addons/amxmodx/modules/tsugibot_amxx.dll      (Windows)
+# and add "tsugibot" to addons/amxmodx/configs/modules.ini, instead of the
+# Metamod plugins.ini line. Only that way does it call monsters'
+# IRelationship() through AMXX's gamedata. Loaded both ways at once, the
+# first copy runs and the other stays idle.
+#
 # Headers come from two upstream trees:
 #   METAMOD_DIR  Jussi Kivilinna's Metamod-P, the "metamod" sub-folder
 #                (https://github.com/Bots-United/metamod-p)
@@ -26,6 +36,7 @@ SRCS = \
 	src/bot/bot_profile.cpp \
 	src/bot/bot_weapons.cpp \
 	src/bot/game_kind.cpp \
+	src/bot/monster_awareness.cpp \
 	src/bot/player_appearance.cpp \
 	src/bot/tsugibot.cpp \
 	src/bot/tsugibot_init.cpp \
@@ -130,9 +141,9 @@ $(WIN_TARGET): $(WIN_OBJS)
 		-static-libgcc -static-libstdc++ -static -Wl,--add-stdcall-alias -s -o $@
 
 check: all
-	@echo "== Linux exports"; nm -D --defined-only $(LINUX_TARGET) | grep -E 'Meta_|GiveFnptrsToDll'
+	@echo "== Linux exports"; nm -D --defined-only $(LINUX_TARGET) | grep -E 'Meta_|GiveFnptrsToDll|AMXX_'
 	@echo "== Linux glibc needed"; objdump -T $(LINUX_TARGET) | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
-	@echo "== Windows exports"; i686-w64-mingw32-objdump -p $(WIN_TARGET) | grep -E 'Meta_|GiveFnptrsToDll'
+	@echo "== Windows exports"; i686-w64-mingw32-objdump -p $(WIN_TARGET) | grep -E 'Meta_|GiveFnptrsToDll|AMXX_'
 	@echo "== Windows DLL imports"; i686-w64-mingw32-objdump -p $(WIN_TARGET) | grep 'DLL Name'
 
 clean:
@@ -142,6 +153,8 @@ clean:
 
 # Smoke test: a fake engine + game DLL + Metamod that loads the Linux build,
 # generates a nav mesh for a box-shaped test map and runs bot matches.
+# "monsters" adds FL_MONSTER entities, "amxx" loads the plugin the way AMX
+# Mod X does (with a fake gamedata), "dual" loads two copies at once.
 TEST_FLAGS = -m32 -std=gnu++14 -O1 -w -fpermissive -I$(METAMOD_DIR) \
 	-I$(HLSDK_DIR)/dlls -I$(HLSDK_DIR)/engine -I$(HLSDK_DIR)/common \
 	-I$(HLSDK_DIR)/public -I$(HLSDK_DIR)/pm_shared
@@ -153,4 +166,5 @@ test: $(LINUX_TARGET) $(OUTDIR)/fake_engine
 	cd $(OUTDIR) && mkdir -p harnessgame/addons/tsugibot && cp ../addons/tsugibot/BotProfile.db harnessgame/addons/tsugibot/ && \
 		./fake_engine ./$(NAME)_i386.so full && ./fake_engine ./$(NAME)_i386.so team && \
 		./fake_engine ./$(NAME)_i386.so items && ./fake_engine ./$(NAME)_i386.so gauss && \
-		./fake_engine ./$(NAME)_i386.so altfire
+		./fake_engine ./$(NAME)_i386.so altfire && ./fake_engine ./$(NAME)_i386.so monsters && \
+		./fake_engine ./$(NAME)_i386.so amxx && ./fake_engine ./$(NAME)_i386.so dual

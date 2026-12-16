@@ -150,6 +150,9 @@ extern gamedll_funcs_t *gpGamedllFuncs;
 extern mutil_funcs_t *gpMetaUtilFuncs;
 extern plugin_info_t Plugin_info;
 
+// how this copy was loaded: "Metamod plugin", "AMX Mod X module", ...
+const char *Plugin_LoadModeName();
+
 // ---------------------------------------------------------------------------
 // Console output
 // ---------------------------------------------------------------------------

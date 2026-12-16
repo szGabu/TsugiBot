@@ -6,6 +6,12 @@
 // RunPlayerMove with simple sliding collision. Every player carries an MP5
 // style automatic weapon (id 4) and a crowbar (id 1); firing does hitscan
 // damage. Deaths send DeathMsg; a dead player respawns when it presses a button.
+//
+// "monsters" and "amxx" modes add FL_MONSTER entities that stand still, see
+// in a cone and claw players in reach. "amxx" loads the plugin the way AMX
+// Mod X does (AMXX_Query, Metamod attach, AMXX_Attach) and hands it a fake
+// gamedata, so the monsters' IRelationship() is called through their vtable.
+// "dual" loads two copies at once and checks that only one runs.
 
 #include <extdll.h>
 #include <meta_api.h>
@@ -16,6 +22,8 @@
 #include <map>
 #include <functional>
 #include <sys/stat.h>
+#include <stdarg.h>
+#include "../src/amxx/amxx_api.h"
 
 // ---------------------------------------------------------------------------
 // globals
@@ -71,6 +79,24 @@ struct PlayerState
 	float gaussStartCharge, gaussIdle, gaussNextAmmoBurn, gaussAmmoStartCharge, nextAttack;
 };
 static PlayerState g_player[MAX_PLAYERS + 1];
+
+// Stand-in for CBaseEntity/CBaseMonster: the plugin finds Classify() and
+// IRelationship() through the vtable slots the fake gamedata gives it
+// (Itanium ABI, no virtual destructor: slot 0, 1, 2).
+static int g_irelationshipCalls = 0, g_classifyCalls = 0;
+
+class FakeEntity
+{
+public:
+	virtual void Spawn() {}
+	virtual int Classify() { g_classifyCalls++; return m_classify; }
+	virtual int IRelationship(FakeEntity *pTarget) { g_irelationshipCalls++; return pTarget ? m_relation : 0; }
+
+	int m_classify = 0;
+	int m_relation = 0;
+};
+
+static FakeEntity g_fakePlayerEntity[MAX_PLAYERS + 1];
 static int g_nextUserId = 1;
 static bool g_teamplay = false;
 static int g_teamHits = 0, g_enemyHits = 0;
@@ -213,6 +239,15 @@ static void DoTrace(const Vector &start, const Vector &end, const Vector &hmins,
 			Vector mins, maxs;
 			PlayerBox(p, mins, maxs);
 			test(mins, maxs, p);
+		}
+
+		for (int i = MAX_PLAYERS + 1; i < g_numEdicts; i++)
+		{
+			edict_t *m = &g_edicts[i];
+			if (m == skip || m->free || !(m->v.flags & FL_MONSTER) || m->v.solid == SOLID_NOT)
+				continue;
+
+			test(m->v.absmin, m->v.absmax, m);
 		}
 	}
 
@@ -1164,6 +1199,7 @@ static qboolean Game_ClientConnect(edict_t *, const char *, const char *, char[1
 static void Game_ClientPutInServer(edict_t *e)
 {
 	int i = E_IndexOfEdict(e);
+	e->pvPrivateData = &g_fakePlayerEntity[i];	// the game's CBasePlayer
 	SendWeaponList(i);
 	SpawnPlayer(i);
 
@@ -1178,6 +1214,7 @@ static void Game_ClientDisconnect(edict_t *e)
 
 	int i = E_IndexOfEdict(e);
 	g_player[i].inUse = false;
+	e->pvPrivateData = nullptr;
 	e->v.flags = 0;
 	e->v.solid = SOLID_NOT;
 	e->v.netname = 0;
@@ -1220,6 +1257,142 @@ static void Kill(int victim, int killer)
 	E_MessageEnd();
 }
 
+// ---------------------------------------------------------------------------
+// monsters ("monsters" and "amxx" modes)
+// ---------------------------------------------------------------------------
+
+
+struct FakeMonster
+{
+	const char *classname;
+	Vector origin;
+	float yaw;
+	bool attacks;		// claws players in reach
+	int relation;		// what IRelationship() answers ("amxx" mode)
+	bool mustSurvive;	// bots must never hit it
+	edict_t *edict;
+	FakeEntity *entity;
+	float respawnTime;
+	float nextAttack;
+	int hits, kills;
+};
+
+static std::vector<FakeMonster> g_monsters;
+static bool g_monsterMode = false;
+static bool g_amxxMode = false;
+static int g_monsterAttacks = 0;
+
+static void ReviveMonster(FakeMonster &m)
+{
+	edict_t *e = m.edict;
+	e->serialnumber++;	// a new monster, as a monstermaker would make
+	e->v.flags = FL_MONSTER;
+	e->v.health = 40;
+	e->v.max_health = 40;
+	e->v.deadflag = DEAD_NO;
+	e->v.takedamage = DAMAGE_AIM;
+	e->v.solid = SOLID_SLIDEBOX;
+	e->v.movetype = MOVETYPE_STEP;
+	e->v.effects = 0;
+	e->v.mins = Vector(-16, -16, 0);
+	e->v.maxs = Vector(16, 16, 64);
+	e->v.view_ofs = Vector(0, 0, 50);
+	e->v.angles = Vector(0, m.yaw, 0);
+	E_SetOrigin(e, m.origin);
+}
+
+static void SpawnMonster(const char *classname, const Vector &origin, float yaw, bool attacks, int relation, bool mustSurvive)
+{
+	FakeMonster m = {};
+	m.classname = classname;
+	m.origin = origin;
+	m.yaw = yaw;
+	m.attacks = attacks;
+	m.relation = relation;
+	m.mustSurvive = mustSurvive;
+	m.edict = E_CreateEntity();
+	m.edict->v.classname = E_AllocString(classname);
+	m.edict->v.pContainingEntity = m.edict;
+	m.entity = new FakeEntity;
+	m.entity->m_relation = relation;
+	m.edict->pvPrivateData = m.entity;
+	ReviveMonster(m);
+	g_monsters.push_back(m);
+}
+
+static FakeMonster *FindMonster(edict_t *e)
+{
+	for (FakeMonster &m : g_monsters)
+		if (m.edict == e)
+			return &m;
+	return nullptr;
+}
+
+static void Kill(int victim, int killer);
+
+// a player's shot reached a monster: true if it did
+static bool HitMonster(edict_t *pHit, int shooter, float dmg)
+{
+	FakeMonster *m = FindMonster(pHit);
+	if (!m || pHit->v.deadflag != DEAD_NO)
+		return false;
+
+	g_player[shooter].shotsHit++;
+	m->hits++;
+	pHit->v.health -= dmg;
+	pHit->v.dmg_inflictor = &g_edicts[shooter];
+
+	if (pHit->v.health <= 0)
+	{
+		m->kills++;
+		g_player[shooter].kills++;
+		pHit->v.deadflag = DEAD_DEAD;
+		pHit->v.solid = SOLID_NOT;
+		pHit->v.takedamage = DAMAGE_NO;
+		m->respawnTime = g_time + 5.0f;
+	}
+	return true;
+}
+
+static void UpdateMonsters()
+{
+	for (FakeMonster &m : g_monsters)
+	{
+		edict_t *e = m.edict;
+		if (e->v.deadflag != DEAD_NO)
+		{
+			if (g_time >= m.respawnTime)
+				ReviveMonster(m);
+			continue;
+		}
+
+		if (!m.attacks || g_time < m.nextAttack)
+			continue;
+
+		// claw the first player in reach in front of us
+		for (int i = 1; i <= MAX_PLAYERS; i++)
+		{
+			edict_t *p = &g_edicts[i];
+			if (!g_player[i].inUse || p->v.deadflag != DEAD_NO)
+				continue;
+
+			Vector to = p->v.origin - (e->v.origin + Vector(0, 0, 36));
+			if (to.Length() > 120.0f)
+				continue;
+
+			m.nextAttack = g_time + 1.0f;
+			g_monsterAttacks++;
+			E_EmitSound(e, CHAN_VOICE, "zombie/claw_strike1.wav", 1.0f, ATTN_NORM, 0, 100);
+			p->v.health -= 10;
+			p->v.dmg_take += 10;
+			p->v.dmg_inflictor = e;
+			if (p->v.health <= 0)
+				Kill(i, 0);
+			break;
+		}
+	}
+}
+
 static void FireWeapon(int i)
 {
 	edict_t *e = &g_edicts[i];
@@ -1249,6 +1422,9 @@ static void FireWeapon(int i)
 	Vector dir = g_globals.v_forward + g_globals.v_right * E_RandomFloat(-0.03f, 0.03f) + g_globals.v_up * E_RandomFloat(-0.03f, 0.03f);
 	TraceResult tr;
 	E_TraceLine(src, src + dir * range, 0, e, &tr);
+
+	if (tr.pHit && HitMonster(tr.pHit, i, IsGun(ps.activeWeapon) ? 8.0f : 10.0f))
+		return;
 
 	if (tr.pHit && tr.pHit != &g_edicts[0])
 	{
@@ -1329,6 +1505,8 @@ static void GaussShot(int i, float dmg)
 	TraceResult tr;
 	E_TraceLine(src, src + g_globals.v_forward * 8192.0f, 0, e, &tr);
 	if (!tr.pHit || tr.pHit == &g_edicts[0])
+		return;
+	if (HitMonster(tr.pHit, i, dmg))
 		return;
 	int v = E_IndexOfEdict(tr.pHit);
 	if (v < 1 || v > MAX_PLAYERS || tr.pHit->v.deadflag != DEAD_NO)
@@ -1547,11 +1725,160 @@ static void RunFrames(float seconds, float frameTime, std::function<void()> perS
 		g_globals.time = g_time;
 		g_globals.frametime = frameTime;
 
+		if (g_monsterMode) UpdateMonsters();
 		if (g_plugDll.pfnStartFrame) { g_metaGlobals.mres = MRES_IGNORED; g_plugDll.pfnStartFrame(); }
 		E_ServerExecute();
 
 		if (perSecond && g_time >= nextReport) { nextReport += 1.0f; perSecond(); }
 	}
+}
+
+// ---------------------------------------------------------------------------
+// AMX Mod X stand-in: module loading and a gamedata with three offsets
+// ---------------------------------------------------------------------------
+class FakeGameConfig : public IGameConfig
+{
+public:
+	bool GetOffset(const char *key, TypeDescription *value) override
+	{
+		value->reset();
+		value->fieldType = FieldType::FIELD_INTEGER;
+		if (!strcmp(key, "base")) { value->fieldOffset = 0; return true; }
+		if (!strcmp(key, "classify")) { value->fieldOffset = 1; return true; }
+		if (!strcmp(key, "irelationship")) { value->fieldOffset = 2; return true; }
+		return false;
+	}
+	bool GetOffsetByClass(const char *, const char *, TypeDescription *) override { return false; }
+	const char *GetKeyValue(const char *) override { return nullptr; }
+	bool GetMemSig(const char *, void **) override { return false; }
+	bool GetAddress(const char *, void **) override { return false; }
+};
+
+class FakeGameConfigManager : public IGameConfigManager
+{
+public:
+	bool LoadGameConfigFile(const char *file, IGameConfig **pConfig, char *error, size_t maxlength) override
+	{
+		m_loads++;
+		if (strcmp(file, "common.games")) { snprintf(error, maxlength, "no such file"); return false; }
+		*pConfig = &m_config;
+		return true;
+	}
+	void CloseGameConfigFile(IGameConfig *) override { m_closes++; }
+	void AddUserConfigHook(const char *, ITextListener_SMC *) override {}
+	void RemoveUserConfigHook(const char *, ITextListener_SMC *) override {}
+
+	FakeGameConfig m_config;
+	int m_loads = 0, m_closes = 0;
+};
+
+static FakeGameConfigManager g_fakeConfigManager;
+static IGameConfigManager *Amxx_GetConfigManager() { return &g_fakeConfigManager; }
+static void Amxx_PrintSrvConsole(const char *fmt, ...)
+{
+	va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap);
+}
+static void *Amxx_ReqFnptr(const char *name)
+{
+	if (!strcmp(name, "GetConfigManager")) return (void *)Amxx_GetConfigManager;
+	if (!strcmp(name, "PrintSrvConsole")) return (void *)Amxx_PrintSrvConsole;
+	return nullptr;
+}
+
+struct LoadedPlugin
+{
+	void *handle = nullptr;
+	void (*give)(enginefuncs_t *, globalvars_t *) = nullptr;
+	int (*query)(const char *, plugin_info_t **, mutil_funcs_t *) = nullptr;
+	int (*attach)(PLUG_LOADTIME, META_FUNCTIONS *, meta_globals_t *, gamedll_funcs_t *) = nullptr;
+	int (*detach)(PLUG_LOADTIME, PL_UNLOAD_REASON) = nullptr;
+	int (*amxxQuery)(int *, amxx_module_info_s *) = nullptr;
+	int (*amxxAttach)(PFN_REQ_FNPTR) = nullptr;
+	int (*amxxDetach)() = nullptr;
+};
+
+static bool OpenPlugin(const char *path, LoadedPlugin &pl)
+{
+	pl.handle = dlopen(path, RTLD_NOW);
+	if (!pl.handle) { printf("dlopen failed: %s\n", dlerror()); return false; }
+
+	pl.give = (void (*)(enginefuncs_t *, globalvars_t *))dlsym(pl.handle, "GiveFnptrsToDll");
+	pl.query = (int (*)(const char *, plugin_info_t **, mutil_funcs_t *))dlsym(pl.handle, "Meta_Query");
+	pl.attach = (int (*)(PLUG_LOADTIME, META_FUNCTIONS *, meta_globals_t *, gamedll_funcs_t *))dlsym(pl.handle, "Meta_Attach");
+	pl.detach = (int (*)(PLUG_LOADTIME, PL_UNLOAD_REASON))dlsym(pl.handle, "Meta_Detach");
+	pl.amxxQuery = (int (*)(int *, amxx_module_info_s *))dlsym(pl.handle, "AMXX_Query");
+	pl.amxxAttach = (int (*)(PFN_REQ_FNPTR))dlsym(pl.handle, "AMXX_Attach");
+	pl.amxxDetach = (int (*)())dlsym(pl.handle, "AMXX_Detach");
+
+	if (!pl.give || !pl.query || !pl.attach || !pl.detach || !pl.amxxQuery || !pl.amxxAttach || !pl.amxxDetach)
+	{
+		printf("missing exports\n");
+		return false;
+	}
+	return true;
+}
+
+static bool HasHooks(const META_FUNCTIONS &mf)
+{
+	return mf.pfnGetEntityAPI2 || mf.pfnGetEntityAPI2_Post || mf.pfnGetEngineFunctions || mf.pfnGetEngineFunctions_Post;
+}
+
+// Metamod side of a load; AMX Mod X wraps it in AMXX_Query/AMXX_Attach
+static int MetaLoad(LoadedPlugin &pl, META_FUNCTIONS &mf)
+{
+	pl.give(&g_eng, &g_globals);
+	plugin_info_t *info = nullptr;
+	pl.query(META_INTERFACE_VERSION, &info, &g_mutil);
+	printf("[harness] plugin: %s %s (%s)\n", info->name, info->version, info->logtag);
+	memset(&mf, 0, sizeof(mf));
+	return pl.attach(PT_STARTUP, &mf, &g_metaGlobals, &g_gameDllFuncs);
+}
+
+static bool AmxxLoad(LoadedPlugin &pl, META_FUNCTIONS &mf)
+{
+	int ver = AMXX_INTERFACE_VERSION;
+	amxx_module_info_s info = {};
+	if (pl.amxxQuery(&ver, &info) != AMXX_OK) { printf("[harness] AMXX_Query failed\n"); return false; }
+	printf("[harness] module: %s %s library=%s\n", info.name, info.version, info.library);
+	if (!MetaLoad(pl, mf)) { printf("[harness] Meta_Attach failed\n"); return false; }
+	if (pl.amxxAttach(Amxx_ReqFnptr) != AMXX_OK) { printf("[harness] AMXX_Attach failed\n"); return false; }
+	return true;
+}
+
+// "dual": two copies (a Metamod plugin and an AMXX module) in one process
+static int RunDualLoadTest(const char *plugin)
+{
+	std::string copy = std::string(plugin) + ".amxx_copy.so";
+	std::string cmd = "cp '" + std::string(plugin) + "' '" + copy + "'";
+	if (system(cmd.c_str()) != 0) { printf("[harness] couldn't copy the plugin\n"); return 1; }
+
+	LoadedPlugin a, b;
+	if (!OpenPlugin(plugin, a) || !OpenPlugin(copy.c_str(), b)) return 1;
+	if (a.handle == b.handle) { printf("[harness] the copy shares the first one's image\n"); return 1; }
+
+	bool pass = true;
+	auto check = [&](bool ok, const char *what) { printf("[harness] %s: %s\n", what, ok ? "ok" : "FAILED"); pass = pass && ok; };
+
+	META_FUNCTIONS mfA, mfB, mfA2;
+	check(MetaLoad(a, mfA) && HasHooks(mfA), "first copy (Metamod plugin) runs");
+	check(AmxxLoad(b, mfB) && !HasHooks(mfB), "second copy (AMXX module) stays idle");
+	check(g_fakeConfigManager.m_loads == 0, "idle module doesn't read gamedata");
+	check(MetaLoad(a, mfA2) && !HasHooks(mfA2), "attaching the running copy again does nothing");
+
+	b.amxxDetach();
+	b.detach(PT_ANYTIME, PNL_CMD_FORCED);
+	a.detach(PT_ANYTIME, PNL_CMD_FORCED);	// the idle second attach
+	check(getenv("TSUGIBOT_RUNNING_INSTANCE") != nullptr, "running copy survives its idle attach's unload");
+	a.detach(PT_ANYTIME, PNL_CMD_FORCED);
+	check(getenv("TSUGIBOT_RUNNING_INSTANCE") == nullptr, "claim released on unload");
+
+	META_FUNCTIONS mfB2;
+	check(MetaLoad(b, mfB2) && HasHooks(mfB2), "the other copy can run after the first unloads");
+	b.detach(PT_ANYTIME, PNL_CMD_FORCED);
+
+	remove(copy.c_str());
+	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
+	return pass ? 0 : 3;
 }
 
 int main(int argc, char **argv)
@@ -1621,23 +1948,24 @@ int main(int argc, char **argv)
 	g_mutil.pfnCallGameEntity = M_CallGameEntity;
 	g_mutil.pfnGetUserMsgID = M_GetUserMsgID;
 
-	void *h = dlopen(plugin, RTLD_NOW);
-	if (!h) { printf("dlopen failed: %s\n", dlerror()); return 1; }
+	const char *mode = argc > 2 ? argv[2] : "full";
 
-	auto pGive = (void (*)(enginefuncs_t *, globalvars_t *))dlsym(h, "GiveFnptrsToDll");
-	auto pQuery = (int (*)(const char *, plugin_info_t **, mutil_funcs_t *))dlsym(h, "Meta_Query");
-	auto pAttach = (int (*)(PLUG_LOADTIME, META_FUNCTIONS *, meta_globals_t *, gamedll_funcs_t *))dlsym(h, "Meta_Attach");
-	auto pDetach = (int (*)(PLUG_LOADTIME, PL_UNLOAD_REASON))dlsym(h, "Meta_Detach");
-	if (!pGive || !pQuery || !pAttach || !pDetach) { printf("missing exports\n"); return 1; }
+	if (!strcmp(mode, "dual"))
+		return RunDualLoadTest(plugin);
 
-	pGive(&g_eng, &g_globals);
-	plugin_info_t *info = nullptr;
-	pQuery(META_INTERFACE_VERSION, &info, &g_mutil);
-	printf("[harness] plugin: %s %s (%s)\n", info->name, info->version, info->logtag);
+	g_monsterMode = !strcmp(mode, "monsters") || !strcmp(mode, "amxx");
+	g_amxxMode = !strcmp(mode, "amxx");
+
+	LoadedPlugin pl;
+	if (!OpenPlugin(plugin, pl))
+		return 1;
 
 	META_FUNCTIONS mf;
-	memset(&mf, 0, sizeof(mf));
-	if (!pAttach(PT_STARTUP, &mf, &g_metaGlobals, &g_gameDllFuncs)) { printf("attach failed\n"); return 1; }
+	if (g_amxxMode)
+	{
+		if (!AmxxLoad(pl, mf)) return 1;
+	}
+	else if (!MetaLoad(pl, mf)) { printf("attach failed\n"); return 1; }
 
 	int ver = INTERFACE_VERSION;
 	if (mf.pfnGetEntityAPI2) mf.pfnGetEntityAPI2(&g_plugDll, &ver);
@@ -1653,7 +1981,6 @@ int main(int argc, char **argv)
 	if (g_plugDll.pfnSpawn) g_plugDll.pfnSpawn(&g_edicts[0]);
 	if (g_plugDllPost.pfnServerActivate) g_plugDllPost.pfnServerActivate(g_edicts, g_numEdicts, MAX_PLAYERS);
 
-	const char *mode = argc > 2 ? argv[2] : "full";
 	if (!strcmp(mode, "team"))
 	{
 		g_teamplay = true;
@@ -1709,9 +2036,28 @@ int main(int argc, char **argv)
 		SpawnCharger("func_healthcharger", Vector(-1028, 200, 32), Vector(-1020, 232, 80), 50);
 	}
 
+	if (g_monsterMode)
+	{
+		// R_AL -2, R_NO 0, R_DL 1, R_HT 2 (only "amxx" mode asks)
+		SpawnMonster("monster_alien_grunt", Vector(-700, -200, 0), 0.0f, true, 2, false);
+		SpawnMonster("monster_houndeye", Vector(700, 200, 0), 180.0f, true, 1, false);
+		SpawnMonster("monster_zombie", Vector(200, -700, 0), 90.0f, true, 1, false);
+		// friends: never to be shot
+		SpawnMonster("monster_scientist", Vector(-200, 700, 0), 270.0f, false, -2, true);
+		SpawnMonster("monster_barney", Vector(900, 500, 0), 225.0f, false, -2, true);
+
+		if (g_amxxMode)
+		{
+			// the game says it's an ally: the safe logic alone would shoot it once it sees the bot
+			SpawnMonster("monster_alien_slave", Vector(-300, -900, 0), 90.0f, false, -2, true);
+			// the game says it hates players: attacked even though it faces the wall and never sees anyone
+			SpawnMonster("monster_bullchicken", Vector(300, 900, 0), 90.0f, false, 2, false);
+		}
+	}
+
 	// 2) bots: free for all
 	{
-		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : (g_itemsMode ? "1" : "4"));
+		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || g_monsterMode) ? "1" : "4"));
 		Console(q);
 	}
 	RunFrames(3.0f, 0.02f);
@@ -1767,7 +2113,8 @@ int main(int argc, char **argv)
 	printf("[harness] players after kick: %d\n", left);
 
 	if (g_plugDll.pfnServerDeactivate) g_plugDll.pfnServerDeactivate();
-	pDetach(PT_ANYTIME, PNL_CMD_FORCED);
+	if (g_amxxMode) pl.amxxDetach();
+	pl.detach(PT_ANYTIME, PNL_CMD_FORCED);
 	printf("[harness] detached cleanly\n");
 
 	bool pass = !strcmp(mode, "cmds") || (totalKills > 0 && totalMoved > 1000 && totalShots > 0);
@@ -1814,6 +2161,24 @@ int main(int argc, char **argv)
 		bool grenadeOk = g_altUses[WEAPON_MP5] > 0 && g_altMin[WEAPON_MP5] >= 250.0f;
 		bool shotgunOk = g_altMax[WEAPON_SHOTGUN] < 260.0f;
 		pass = pass && glockOk && grenadeOk && shotgunOk && g_altEmpty == 0 && g_altReloads == 0;
+	}
+	if (g_monsterMode)
+	{
+		int hostileKills = 0, friendHits = 0;
+		for (FakeMonster &m : g_monsters)
+		{
+			printf("[harness] %-22s relation=%2d hits=%d kills=%d\n", m.classname, m.relation, m.hits, m.kills);
+			if (m.mustSurvive) friendHits += m.hits;
+			else hostileKills += m.kills;
+		}
+		printf("[harness] monster attacks on players=%d, IRelationship calls=%d, Classify calls=%d, gamedata loads=%d\n",
+			g_monsterAttacks, g_irelationshipCalls, g_classifyCalls, g_fakeConfigManager.m_loads);
+
+		pass = hostileKills > 0 && friendHits == 0;
+		if (g_amxxMode)
+			pass = pass && g_irelationshipCalls > 0 && g_fakeConfigManager.m_loads == 1 && g_fakeConfigManager.m_closes == 1;
+		else
+			pass = pass && g_irelationshipCalls == 0 && g_classifyCalls == 0;	// Metamod only: no virtual calls
 	}
 	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
 	return pass ? 0 : 3;

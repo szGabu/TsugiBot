@@ -9,6 +9,7 @@
 
 #include "bot/game_event.h"
 #include "bot/bot_weapons.h"
+#include "bot/monster_awareness.h"
 
 const float g_flBotCommandInterval = 1.0f / 30.0f;
 const float g_flBotFullThinkInterval = 1.0f / 10.0f;
@@ -320,7 +321,7 @@ inline void CBot::PopPostureContext()
 inline bool CBot::IsPlayerFacingMe(edict_t *pOther) const
 {
 	Vector toOther = pOther->v.origin - pev->origin;
-	UTIL_MakeVectors(pOther->v.v_angle + pOther->v.punchangle);
+	UTIL_MakeVectors(CombatantFacingAngles(pOther));
 	Vector otherDir = gpGlobals->v_forward;
 
 	if (otherDir.x * toOther.x + otherDir.y * toOther.y < 0.0f)
@@ -334,7 +335,7 @@ inline bool CBot::IsPlayerLookingAtMe(edict_t *pOther) const
 	Vector toOther = pOther->v.origin - pev->origin;
 	toOther.NormalizeInPlace();
 
-	UTIL_MakeVectors(pOther->v.v_angle + pOther->v.punchangle);
+	UTIL_MakeVectors(CombatantFacingAngles(pOther));
 	Vector otherDir = gpGlobals->v_forward;
 
 	// other player must be pointing nearly right at us to be "looking at" us

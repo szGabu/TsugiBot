@@ -465,7 +465,11 @@ bool CBot::IsEnemy(edict_t *pEntity) const
 	if (!pEntity)
 		return false;
 
-	// only Players (real and AI) can be enemies
+	// monsters: hostile ones are enemies (see monster_awareness.h)
+	if (IsMonsterEdict(pEntity))
+		return Monster_IsHostile(pEntity, m_pEdict);
+
+	// otherwise only Players (real and AI) can be enemies
 	if (!(pEntity->v.flags & (FL_CLIENT | FL_FAKECLIENT)))
 		return false;
 
@@ -496,6 +500,13 @@ int CBot::GetEnemiesRemaining() const
 			continue;
 
 		count++;
+	}
+
+	// and the monsters we know are after us
+	for (int i = 0; i < Monsters_Count(); i++)
+	{
+		if (Monster_IsHostile(Monsters_Get(i), m_pEdict, false))
+			count++;
 	}
 
 	return count;

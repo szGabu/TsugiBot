@@ -1,13 +1,27 @@
-// plugin.cpp - Metamod-P entry points and hooks for TsugiBot.
+// plugin.cpp - Metamod-P and AMX Mod X entry points and hooks for TsugiBot.
 //
-// The bot AI never touches the game DLL's classes: everything it needs is
-// read from edicts, user messages, sounds and events, so the plugin can run
-// next to any Half-Life game DLL.
+// One binary, two ways to load it:
+//
+//  * As a Metamod plugin (addons/metamod/plugins.ini). The bot AI never
+//    touches the game DLL's classes: everything it needs is read from
+//    edicts, user messages, sounds and events, so it runs next to any
+//    Half-Life game DLL.
+//
+//  * As an AMX Mod X module (addons/amxmodx/configs/modules.ini). AMXX sees
+//    our Meta_* exports and loads us through Metamod as well, then calls
+//    AMXX_Attach. Only in this mode do we read AMXX's gamedata and call
+//    monsters' IRelationship() through its vtable (see monster_awareness.h).
+//
+// If both happen at once (two copies, or the same file listed in both
+// places), the first copy to attach runs the bots and every later one stays
+// idle. The claim is a process-wide environment variable, because two
+// copies of the library don't share their globals.
 
 #include "tsugibot_common.h"
 #include "nav/nav_all.h"
 #include "bot/tsugibot.h"
 #include "bot/tsugibot_manager.h"
+#include "amxx/amxx_api.h"
 
 // ---------------------------------------------------------------------------
 // Engine and Metamod globals
@@ -306,7 +320,83 @@ static META_FUNCTIONS gMetaFunctionTable = {
 };
 
 // ---------------------------------------------------------------------------
-// Entry points
+// One running copy per process
+// ---------------------------------------------------------------------------
+static const char *const INSTANCE_ENV = "TSUGIBOT_RUNNING_INSTANCE";
+
+static bool g_bRunning = false;			// this copy runs the bots
+static bool g_bAmxxQueried = false;		// AMX Mod X is loading this copy as a module
+static bool g_bAmxxAttached = false;	// ... and attached it
+static int g_idleAttaches = 0;			// extra Metamod attaches of this same copy
+static char g_instanceMarker;			// its address tells copies apart
+
+static void GetInstanceId(char *buffer, size_t size)
+{
+	Q_snprintf(buffer, size, "%p", static_cast<void *>(&g_instanceMarker));
+}
+
+static bool ReadInstanceEnv(char *buffer, size_t size)
+{
+#ifdef _WIN32
+	DWORD len = GetEnvironmentVariableA(INSTANCE_ENV, buffer, (DWORD)size);
+	return len > 0 && len < size;
+#else
+	const char *value = getenv(INSTANCE_ENV);
+	if (!value || !value[0])
+		return false;
+
+	Q_strlcpy(buffer, value, size);
+	return true;
+#endif
+}
+
+static void WriteInstanceEnv(const char *value)
+{
+#ifdef _WIN32
+	SetEnvironmentVariableA(INSTANCE_ENV, value);
+#else
+	if (value)
+		setenv(INSTANCE_ENV, value, 1);
+	else
+		unsetenv(INSTANCE_ENV);
+#endif
+}
+
+// true if this copy may run the bots (no other copy has claimed the process)
+static bool ClaimProcess()
+{
+	char mine[32], owner[64];
+	GetInstanceId(mine, sizeof(mine));
+
+	if (ReadInstanceEnv(owner, sizeof(owner)))
+		return !Q_strcmp(owner, mine);
+
+	WriteInstanceEnv(mine);
+	return true;
+}
+
+static void ReleaseProcess()
+{
+	char mine[32], owner[64];
+	GetInstanceId(mine, sizeof(mine));
+
+	if (ReadInstanceEnv(owner, sizeof(owner)) && !Q_strcmp(owner, mine))
+		WriteInstanceEnv(nullptr);
+}
+
+const char *Plugin_LoadModeName()
+{
+	if (g_bAmxxAttached)
+		return "AMX Mod X module";
+
+	if (g_bAmxxQueried)
+		return "AMX Mod X module (not attached yet)";
+
+	return "Metamod plugin";
+}
+
+// ---------------------------------------------------------------------------
+// Metamod entry points
 // ---------------------------------------------------------------------------
 C_DLLEXPORT FORCE_STACK_ALIGN void WINAPI GiveFnptrsToDll(enginefuncs_t *pengfuncsFromEngine, globalvars_t *pGlobals)
 {
@@ -328,7 +418,20 @@ C_DLLEXPORT FORCE_STACK_ALIGN int Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS 
 
 	gpMetaGlobals = pMGlobals;
 	gpGamedllFuncs = pGamedllFuncs;
+
+	if (g_bRunning || !ClaimProcess())
+	{
+		// another copy runs the bots: hook nothing, register nothing
+		if (g_bRunning)
+			g_idleAttaches++;
+
+		memset(pFunctionTable, 0, sizeof(META_FUNCTIONS));
+		SERVER_PRINT("[TSUGIBOT] TsugiBot is already running from another load; this copy stays idle.\n");
+		return TRUE;
+	}
+
 	memcpy(pFunctionTable, &gMetaFunctionTable, sizeof(META_FUNCTIONS));
+	g_bRunning = true;
 
 	Bot_RegisterCVars();
 
@@ -337,12 +440,24 @@ C_DLLEXPORT FORCE_STACK_ALIGN int Meta_Attach(PLUG_LOADTIME now, META_FUNCTIONS 
 
 	g_pTsugiBotManager->RegisterServerCommands();
 
-	SERVER_PRINT("[TSUGIBOT] TsugiBot " TSUGIBOT_VERSION " loaded. Type \"tsugibot_about\" for help.\n");
+	SERVER_PRINT(g_bAmxxQueried ?
+		"[TSUGIBOT] TsugiBot " TSUGIBOT_VERSION " loaded as an AMX Mod X module. Type \"tsugibot_about\" for help.\n" :
+		"[TSUGIBOT] TsugiBot " TSUGIBOT_VERSION " loaded. Type \"tsugibot_about\" for help.\n");
 	return TRUE;
 }
 
 C_DLLEXPORT FORCE_STACK_ALIGN int Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON reason)
 {
+	if (!g_bRunning)
+		return TRUE;
+
+	// this copy was attached twice: the idle attach goes first
+	if (g_idleAttaches > 0)
+	{
+		g_idleAttaches--;
+		return TRUE;
+	}
+
 	if (g_pTsugiBotManager)
 	{
 		// kick our fake clients: nothing would drive them anymore
@@ -359,5 +474,124 @@ C_DLLEXPORT FORCE_STACK_ALIGN int Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASO
 		g_pTsugiBotManager = nullptr;
 	}
 
+	Monsters_DisableGameRelationship();
+	g_bRunning = false;
+	ReleaseProcess();
 	return TRUE;
+}
+
+// ---------------------------------------------------------------------------
+// AMX Mod X module entry points
+//
+// AMXX calls AMXX_Query, then (because we export Meta_Attach) loads us
+// through Metamod, which runs Meta_Query/Meta_Attach, then AMXX_Attach.
+// ---------------------------------------------------------------------------
+static amxx_module_info_s g_AmxxModuleInfo =
+{
+	"TsugiBot",				// name
+	"TsugiBot",				// author
+	TSUGIBOT_VERSION,		// version
+	0,						// reload: no, we live as long as Metamod keeps us
+	TSUGIBOT_LOGTAG,		// logtag
+	"tsugibot",				// library
+	"",						// libclass
+};
+
+static PFN_PRINT_SRVCONSOLE g_pfnAmxxPrint = nullptr;
+
+C_DLLEXPORT int AMXX_Query(int *interfaceVersion, amxx_module_info_s *moduleInfo)
+{
+	if (!interfaceVersion || !moduleInfo)
+		return AMXX_PARAM;
+
+	if (*interfaceVersion != AMXX_INTERFACE_VERSION)
+	{
+		*interfaceVersion = AMXX_INTERFACE_VERSION;
+		return AMXX_IFVERS;
+	}
+
+	memcpy(moduleInfo, &g_AmxxModuleInfo, sizeof(amxx_module_info_s));
+	g_bAmxxQueried = true;
+	return AMXX_OK;
+}
+
+// Read the vtable slots of IRelationship and Classify from AMXX's
+// "common.games" gamedata (the same data Ham Sandwich uses)
+static void LoadMonsterRelationshipOffsets(PFN_REQ_FNPTR reqFnptr)
+{
+	PFN_GET_CONFIG_MANAGER pfnGetConfigManager = (PFN_GET_CONFIG_MANAGER)reqFnptr("GetConfigManager");
+	IGameConfigManager *pManager = pfnGetConfigManager ? pfnGetConfigManager() : nullptr;
+
+	if (!pManager)
+	{
+		g_pfnAmxxPrint("[TSUGIBOT] AMX Mod X has no game config manager; monsters use the safe logic.\n");
+		return;
+	}
+
+	IGameConfig *pConfig = nullptr;
+	char error[256] = "";
+
+	if (!pManager->LoadGameConfigFile("common.games", &pConfig, error, sizeof(error)) || !pConfig)
+	{
+		g_pfnAmxxPrint("[TSUGIBOT] Couldn't read the common.games gamedata (%s); monsters use the safe logic.\n", error);
+		return;
+	}
+
+	TypeDescription value;
+	int base = 0, irelationship = -1, classify = -1;
+
+	if (pConfig->GetOffset("base", &value))
+		base = value.fieldOffset;
+
+	if (pConfig->GetOffset("irelationship", &value) && value.fieldOffset >= 0)
+		irelationship = value.fieldOffset;
+
+	if (pConfig->GetOffset("classify", &value) && value.fieldOffset >= 0)
+		classify = value.fieldOffset;
+
+	pManager->CloseGameConfigFile(pConfig);
+
+	if (irelationship < 0 && classify < 0)
+	{
+		g_pfnAmxxPrint("[TSUGIBOT] The gamedata doesn't cover this mod; monsters use the safe logic.\n");
+		return;
+	}
+
+	Monsters_EnableGameRelationship(base, irelationship, classify);
+	g_pfnAmxxPrint("[TSUGIBOT] Monster relationships come from %s.\n", Monsters_RelationshipSource());
+}
+
+static void AmxxPrintFallback(const char *format, ...)
+{
+}
+
+C_DLLEXPORT int AMXX_Attach(PFN_REQ_FNPTR reqFnptr)
+{
+	if (!reqFnptr)
+		return AMXX_PARAM;
+
+	g_pfnAmxxPrint = (PFN_PRINT_SRVCONSOLE)reqFnptr("PrintSrvConsole");
+	if (!g_pfnAmxxPrint)
+		g_pfnAmxxPrint = AmxxPrintFallback;
+
+	if (!g_bRunning)
+	{
+		// another copy (a Metamod plugin, or another module file) runs the bots
+		g_pfnAmxxPrint("[TSUGIBOT] TsugiBot is already running from another load; this module stays idle.\n");
+		return AMXX_OK;
+	}
+
+	g_bAmxxAttached = true;
+	LoadMonsterRelationshipOffsets(reqFnptr);
+	return AMXX_OK;
+}
+
+C_DLLEXPORT int AMXX_Detach()
+{
+	if (g_bAmxxAttached)
+		Monsters_DisableGameRelationship();
+
+	g_bAmxxAttached = false;
+	g_bAmxxQueried = false;
+	return AMXX_OK;
 }

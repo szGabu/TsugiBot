@@ -277,6 +277,7 @@ public:
 	#define CHECK_FOV true
 	virtual bool IsVisible(const Vector *pos, bool testFOV = false) const;										// return true if we can see the point
 	virtual bool IsVisible(edict_t *pPlayer, bool testFOV = false, unsigned char *visParts = nullptr) const;	// return true if we can see any part of the player
+	bool IsMonsterVisible(edict_t *pMonster, bool testFOV, unsigned char *visParts) const;
 
 	virtual bool IsEnemyPartVisible(VisiblePartType part) const;			// if enemy is visible, return the part we see for our current enemy
 
@@ -1220,7 +1221,7 @@ inline bool CTsugiBot::IsAwareOfEnemyDeath() const
 	if (!m_enemy.IsValid())
 		return true;
 
-	if (!IsPlayerAlive(m_enemy) && gpGlobals->time - GetEnemyDeathTimestamp() > (1.0f - GetProfile()->GetSkill()))
+	if (!IsCombatantAlive(m_enemy) && gpGlobals->time - GetEnemyDeathTimestamp() > (1.0f - GetProfile()->GetSkill()))
 		return true;
 
 	return false;

@@ -255,6 +255,9 @@ bool CTsugiBot::IsVisible(edict_t *pPlayer, bool testFOV, unsigned char *visPart
 		return false;
 #endif
 
+	if (IsMonsterEdict(pPlayer))
+		return IsMonsterVisible(pPlayer, testFOV, visParts);
+
 	Vector spot = pPlayer->v.origin;
 	unsigned char testVisParts = NONE;
 
@@ -305,6 +308,47 @@ bool CTsugiBot::IsVisible(edict_t *pPlayer, bool testFOV, unsigned char *visPart
 		return true;
 
 	return false;
+}
+
+// Same checks as for a player, placed on the monster's bounding box: its
+// origin is at its feet and its size varies from a headcrab to a gargantua.
+bool CTsugiBot::IsMonsterVisible(edict_t *pMonster, bool testFOV, unsigned char *visParts) const
+{
+	const Vector &mins = pMonster->v.absmin;
+	const Vector &maxs = pMonster->v.absmax;
+	Vector center = BodyCenter(pMonster);
+	float height = maxs.z - mins.z;
+	unsigned char testVisParts = NONE;
+
+	Vector spot = center;
+	if (IsVisible(&spot, testFOV))
+		testVisParts |= CHEST;
+
+	spot.z = maxs.z - Q_min(8.0f, height * 0.25f);
+	if (IsVisible(&spot, testFOV))
+		testVisParts |= HEAD;
+
+	spot.z = mins.z + Q_min(8.0f, height * 0.25f);
+	if (IsVisible(&spot, testFOV))
+		testVisParts |= FEET;
+
+	Vector2D dir = (center - pev->origin).Make2D();
+	dir.NormalizeInPlace();
+	Vector2D perp(-dir.y, dir.x);
+	float edgeOffset = Q_min(maxs.x - mins.x, maxs.y - mins.y) * 0.4f;
+
+	spot = center + Vector(perp.x * edgeOffset, perp.y * edgeOffset, 0);
+	if (IsVisible(&spot, testFOV))
+		testVisParts |= LEFT_SIDE;
+
+	spot = center - Vector(perp.x * edgeOffset, perp.y * edgeOffset, 0);
+	if (IsVisible(&spot, testFOV))
+		testVisParts |= RIGHT_SIDE;
+
+	if (visParts)
+		*visParts = testVisParts;
+
+	return testVisParts != NONE;
 }
 
 bool CTsugiBot::IsEnemyPartVisible(VisiblePartType part) const
@@ -680,6 +724,31 @@ edict_t *CTsugiBot::FindMostDangerousThreat()
 	CloseInfo threat[MAX_THREATS];
 	int threatCount = 0;
 
+	// keep the closest MAX_THREATS threats, sorted by increasing distance
+	auto AddThreat = [&](edict_t *pEnemy, float distSq)
+	{
+		int j;
+		for (j = 0; j < threatCount; j++)
+		{
+			if (distSq < threat[j].range)
+				break;
+		}
+
+		if (j >= MAX_THREATS)
+			return;
+
+		// shift the farther ones down a notch, dropping the last if full
+		int last = (threatCount < MAX_THREATS) ? threatCount : MAX_THREATS - 1;
+		for (int k = last; k > j; k--)
+			threat[k] = threat[k - 1];
+
+		threat[j].enemy = pEnemy;
+		threat[j].range = distSq;
+
+		if (threatCount < MAX_THREATS)
+			threatCount++;
+	};
+
 #ifdef REGAMEDLL_ADD
 	int prevIndex = m_enemyQueueIndex - 1;
 	if (prevIndex < 0)
@@ -828,34 +897,44 @@ edict_t *CTsugiBot::FindMostDangerousThreat()
 #endif
 
 			// maintain set of visible threats, sorted by increasing distance
-			if (threatCount == 0)
-			{
-				threat[0].enemy = pPlayer;
-				threat[0].range = distSq;
-				threatCount = 1;
-			}
-			else
-			{
-				// find insertion point
-				int j;
-				for (j = 0; j < threatCount; j++)
-				{
-					if (distSq < threat[j].range)
-						break;
-				}
-
-				// shift lower half down a notch
-				for (int k = threatCount - 1; k >= j; k--)
-					threat[k + 1] = threat[k];
-
-				// insert threat into sorted list
-				threat[j].enemy = pPlayer;
-				threat[j].range = distSq;
-
-				if (threatCount < MAX_THREATS)
-					threatCount++;
-			}
+			AddThreat(pPlayer, distSq);
 		}
+	}
+
+	// monsters: the hostile ones we can see
+	int visibleMonsterCount = 0;
+	for (i = 0; i < Monsters_Count(); i++)
+	{
+		edict_t *pMonster = Monsters_Get(i);
+		if (!IsMonsterAlive(pMonster))
+			continue;
+
+		if (pMonster->v.flags & FL_NOTARGET)
+			continue;
+
+		Vector d = pev->origin - BodyCenter(pMonster);
+		float distSq = d.LengthSquared();
+
+		// we don't look this far
+		const float maxMonsterRange = 3000.0f;
+		if (distSq > maxMonsterRange * maxMonsterRange)
+			continue;
+
+		unsigned char visParts;
+		if (!IsVisible(pMonster, CHECK_FOV, &visParts))
+			continue;
+
+		MonsterDisposition disposition = Monster_GetDisposition(pMonster, edict());
+		if (disposition != MONSTER_HOSTILE)
+			continue;
+
+#ifdef REGAMEDLL_ADD
+		if (pMonster != currentThreat && !IsNoticable(pMonster, visParts))
+			continue;
+#endif
+
+		visibleMonsterCount++;
+		AddThreat(pMonster, distSq);
 	}
 	{
 		// track the maximum enemy and friend counts we've seen recently
@@ -878,6 +957,8 @@ edict_t *CTsugiBot::FindMostDangerousThreat()
 					m_nearbyFriendCount++;
 			}
 		}
+
+		m_nearbyEnemyCount += visibleMonsterCount;
 
 		// note when we saw this batch of enemies
 		if (prevEnemies == 0 && m_nearbyEnemyCount > 0)
@@ -1141,7 +1222,7 @@ bool CTsugiBot::IsNoticable(const edict_t *pPlayer, unsigned char visibleParts) 
 	}
 
 	// compute range modifier - farther away players are harder to notice, depeding on what they are doing
-	float range = (pPlayer->v.origin - pev->origin).Length();
+	float range = (CombatantCenter(pPlayer) - pev->origin).Length();
 	const float closeRange = 300.0f;
 	const float farRange = 1000.0f;
 
@@ -1157,6 +1238,16 @@ bool CTsugiBot::IsNoticable(const edict_t *pPlayer, unsigned char visibleParts) 
 	else
 	{
 		rangeModifier = (range - closeRange) / (farRange - closeRange);
+	}
+
+	// a monster is a monster: noticed like a walking player
+	if (IsMonsterEdict(pPlayer))
+	{
+		float monsterChance = 100.0f + (75.0f - 100.0f) * rangeModifier;
+		monsterChance *= coverRatio / 100.0f;
+		monsterChance *= (0.5f + 0.5f * GetProfile()->GetSkill());
+		monsterChance *= deltaT / noticeQuantum;
+		return RANDOM_FLOAT(0.0f, 100.0f) < Q_max(monsterChance, 0.1f);
 	}
 
 	// harder to notice when crouched
