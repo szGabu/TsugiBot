@@ -68,13 +68,18 @@ void HuntState::OnUpdate(CTsugiBot *me)
 		return;
 	}
 
-	// keep an eye out for valuable items (a battery, a new weapon) on the way
+	// keep an eye out for items on the way. Fast paced games are won by the
+	// better armed: when we only have weak guns, or are hurt, anything goes.
 	if (m_scavengeCheckTimer.IsElapsed())
 	{
-		m_scavengeCheckTimer.Start(RANDOM_FLOAT(2.0f, 4.0f));
+		m_scavengeCheckTimer.Start(RANDOM_FLOAT(1.0f, 2.0f));
 
-		const float worthDetourScore = 30.0f;
-		if (me->TryToScavenge(worthDetourScore))
+		const float needyScore = 10.0f;
+		const float worthDetourScore = 20.0f;
+		const float hurtHealth = 60.0f;
+		bool needy = IsPoorlyArmed(me) || me->pev->health < hurtHealth;
+
+		if (me->TryToScavenge(needy ? needyScore : worthDetourScore))
 			return;
 	}
 

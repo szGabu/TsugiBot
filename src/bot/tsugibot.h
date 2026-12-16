@@ -248,6 +248,9 @@ private:
 	} m_ignored[MAX_IGNORED];
 };
 
+int GetBestArmedPriority(const CTsugiBot *me);	// priority of the best weapon we own and can fire, 0 if none
+bool IsPoorlyArmed(const CTsugiBot *me);		// true if we only have weak weapons (or none with ammo)
+
 // The bot
 class CTsugiBot: public CBot
 {
