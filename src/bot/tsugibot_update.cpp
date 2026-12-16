@@ -73,7 +73,14 @@ void CTsugiBot::Upkeep()
 					}
 				}
 
-				if (aimBlocked)
+				// lob our grenade launcher over the distance
+				const float lift = GetProjectileLift(GetActiveWeapon(), (m_enemy->v.origin - pev->origin).Length());
+				if (lift > 0.0f)
+				{
+					// a splash weapon is best at their feet
+					m_aimSpot.z = m_enemy->v.origin.z - feetOffset + lift;
+				}
+				else if (aimBlocked)
 					m_aimSpot.z -= feetOffset * 0.25f;
 
 				else if (!IsEnemyPartVisible(HEAD))

@@ -45,6 +45,22 @@ struct BotWeaponCharge
 	float GetFullChargeTime() const;	// for the current game mode
 };
 
+// A weapon's other fire mode, and when it beats the primary fire. The bot
+// presses the button while the enemy is between minRange and maxRange and the
+// weapon has what the mode needs.
+struct BotWeaponAltFire
+{
+	int button;					// button for this mode (IN_ATTACK2), 0 = none
+	float minRange;				// use it from this range...
+	float maxRange;				// ...up to this one
+	int minClip;				// rounds it takes from the clip (double barrel: 2), 0 = any
+	bool usesAmmo2;				// fires the secondary ammo type (AR grenades): only with some left
+	float projectileSpeed;		// lobbed projectile: aim above the target to land it, 0 = hitscan
+	float projectileGravity;	// the projectile's gravity, as a fraction of sv_gravity
+
+	bool IsValid() const { return button != 0 && maxRange > 0.0f; }
+};
+
 struct BotWeaponInfo
 {
 	bool valid;
@@ -66,6 +82,7 @@ struct BotWeaponInfo
 	bool isAutomatic;		// hold the trigger
 	bool firesUnderwater;
 	BotWeaponCharge charge;	// charged fire, if the weapon has one
+	BotWeaponAltFire altFire;	// other fire mode, if the bot should use one
 };
 
 // Weapon state of one player, as reported to that player's client

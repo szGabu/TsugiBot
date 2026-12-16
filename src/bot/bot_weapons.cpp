@@ -24,6 +24,7 @@ struct KnownWeapon
 	bool isAutomatic;
 	bool firesUnderwater;
 	BotWeaponCharge charge;	// leave out for weapons without a charged fire
+	BotWeaponAltFire altFire;	// leave out for weapons whose other mode the bots don't use
 };
 
 // Half-Life gauss (dlls/gauss.cpp): secondary fire charges. A full charge takes
@@ -34,17 +35,30 @@ struct KnownWeapon
 // unit of wall (200 at full charge).
 static const BotWeaponCharge s_gaussCharge = { IN_ATTACK2, 1.5f, 4.0f, 8.5f, 16, 200.0f, 64.0f };
 
+// Half-Life glock (dlls/glock.cpp): secondary fire shoots faster (0.2s instead
+// of 0.3s) with ten times the spread. Worth it only up close.
+static const BotWeaponAltFire s_glockAltFire = { IN_ATTACK2, 0.0f, 350.0f, 0, false, 0.0f, 0.0f };
+
+// Half-Life MP5 (dlls/mp5.cpp): secondary fire launches an AR grenade at 800
+// units/s with half gravity. It explodes on contact for 100 damage in a 250
+// unit radius, so never closer than that.
+static const BotWeaponAltFire s_mp5AltFire = { IN_ATTACK2, 300.0f, 1200.0f, 0, true, 800.0f, 0.5f };
+
+// Half-Life shotgun (dlls/shotgun.cpp): secondary fire is both barrels, 12
+// pellets for 2 shells, then 1.5s to recover. A point blank finisher.
+static const BotWeaponAltFire s_shotgunAltFire = { IN_ATTACK2, 0.0f, 160.0f, 2, false, 0.0f, 0.0f };
+
 static const KnownWeapon s_knownWeapons[] =
 {
 	// Half-Life
 	{ "weapon_crowbar",       WEAPONCLASS_MELEE,      10,   0.0f,   40.0f,   64.0f, true,  true  },
-	{ "weapon_9mmhandgun",    WEAPONCLASS_PISTOL,     40,   0.0f,  400.0f, 2000.0f, false, false },
-	{ "weapon_glock",         WEAPONCLASS_PISTOL,     40,   0.0f,  400.0f, 2000.0f, false, false },
+	{ "weapon_9mmhandgun",    WEAPONCLASS_PISTOL,     40,   0.0f,  400.0f, 2000.0f, false, false, {}, s_glockAltFire },
+	{ "weapon_glock",         WEAPONCLASS_PISTOL,     40,   0.0f,  400.0f, 2000.0f, false, false, {}, s_glockAltFire },
 	{ "weapon_357",           WEAPONCLASS_PISTOL,     55,   0.0f,  600.0f, 3000.0f, false, false },
 	{ "weapon_python",        WEAPONCLASS_PISTOL,     55,   0.0f,  600.0f, 3000.0f, false, false },
-	{ "weapon_9mmAR",         WEAPONCLASS_AUTOMATIC,  70,   0.0f,  500.0f, 2000.0f, true,  false },
-	{ "weapon_mp5",           WEAPONCLASS_AUTOMATIC,  70,   0.0f,  500.0f, 2000.0f, true,  false },
-	{ "weapon_shotgun",       WEAPONCLASS_SHOTGUN,    75,   0.0f,  200.0f,  800.0f, true,  false },
+	{ "weapon_9mmAR",         WEAPONCLASS_AUTOMATIC,  70,   0.0f,  500.0f, 2000.0f, true,  false, {}, s_mp5AltFire },
+	{ "weapon_mp5",           WEAPONCLASS_AUTOMATIC,  70,   0.0f,  500.0f, 2000.0f, true,  false, {}, s_mp5AltFire },
+	{ "weapon_shotgun",       WEAPONCLASS_SHOTGUN,    75,   0.0f,  200.0f,  800.0f, true,  false, {}, s_shotgunAltFire },
 	{ "weapon_crossbow",      WEAPONCLASS_SNIPER,     60,   0.0f, 1000.0f, 4000.0f, false, true  },
 	{ "weapon_rpg",           WEAPONCLASS_EXPLOSIVE,  65, 300.0f,  800.0f, 3000.0f, false, false },
 	{ "weapon_gauss",         WEAPONCLASS_AUTOMATIC,  80,   0.0f,  600.0f, 3000.0f, true,  false, s_gaussCharge },
@@ -142,6 +156,7 @@ void BotWeaponDatabase::Classify(BotWeaponInfo *info)
 		info->isAutomatic = known.isAutomatic;
 		info->firesUnderwater = known.firesUnderwater;
 		info->charge = known.charge;
+		info->altFire = known.altFire;
 		return;
 	}
 
