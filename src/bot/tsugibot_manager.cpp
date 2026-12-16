@@ -6,6 +6,7 @@
 #include "nav/nav_all.h"
 #include "bot/tsugibot.h"
 #include "bot/tsugibot_manager.h"
+#include "bot/player_appearance.h"
 
 CTsugiBotManager *g_pTsugiBotManager = nullptr;
 
@@ -58,6 +59,7 @@ CTsugiBotManager::CTsugiBotManager()
 	m_editCmd = EDIT_NONE;
 	m_navPlace = UNDEFINED_PLACE;
 	m_flNextCVarCheck = 0.0f;
+	m_lastFrameTime = 0.0f;
 	m_lastSeenEnemyTimestamp = -9999.9f;
 	m_serverActiveTimestamp = 0.0f;
 
@@ -115,6 +117,7 @@ void CTsugiBotManager::ServerActivate()
 	m_editCmd = EDIT_NONE;
 	m_lastSeenEnemyTimestamp = -9999.9f;
 	m_serverActiveTimestamp = gpGlobals->time;
+	m_lastFrameTime = gpGlobals->time;
 	m_flNextCVarCheck = 0.0f;
 
 	memset(m_track, 0, sizeof(m_track));
@@ -123,6 +126,7 @@ void CTsugiBotManager::ServerActivate()
 	TheBotWeapons.Reset();
 
 	TheBotProfiles->Init(cv_bot_profile_db.string);
+	PlayerAppearance_Reset();
 
 	UpdateGameKind();
 
@@ -543,7 +547,14 @@ void CTsugiBotManager::StartFrame()
 
 	MonitorBotCVars();
 
-	// Process each active bot
+	// Game time since the previous frame. A map change resets the clock, and
+	// after a hitch don't make the bots catch up on more than a quarter second.
+	float frameDelta = gpGlobals->time - m_lastFrameTime;
+	m_lastFrameTime = gpGlobals->time;
+	frameDelta = Q_clamp(frameDelta, 0.0f, 0.25f);
+
+	// Process each active bot. Bots think at a fixed rate: each frame adds
+	// its duration to the bot, which runs as many ticks as it is owed.
 	for (int i = 1; i <= gpGlobals->maxClients; i++)
 	{
 		CTsugiBot *pBot = m_bots[i];
@@ -553,10 +564,21 @@ void CTsugiBotManager::StartFrame()
 		if (!IsPlayerConnected(pBot->edict()))
 			continue;
 
-		if (pBot->IsAlive())
-			pBot->BotThink();
-		else
-			pBot->DeadUpkeep();
+		pBot->AddFrameTime(frameDelta);
+
+		bool didTick = false;
+		while (pBot->NextThinkTick())
+		{
+			if (pBot->IsAlive())
+				pBot->BotThink();
+			else
+				pBot->DeadUpkeep();
+
+			didTick = true;
+		}
+
+		if (didTick)
+			pBot->JitterThinkTime();
 	}
 }
 
@@ -644,8 +666,8 @@ CTsugiBot *CTsugiBotManager::AddBot(const BotProfile *profile)
 	SET_CLIENT_KEYVALUE(index, infobuffer, (char *)"*bot", (char *)"1");
 	SET_CLIENT_KEYVALUE(index, infobuffer, (char *)"*tsugibot", (char *)"1");
 
-	if (profile->GetSkin()[0])
-		SET_CLIENT_KEYVALUE(index, infobuffer, (char *)"model", (char *)profile->GetSkin());
+	// model and colors from the profile, random where it sets none
+	PlayerAppearance_Apply(index, infobuffer, profile);
 
 	// create the game DLL's player entity, then connect like a real client
 	CALL_GAME_ENTITY(PLID, "player", VARS(pentBot));

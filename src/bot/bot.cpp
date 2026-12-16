@@ -18,9 +18,9 @@ CBot::CBot()
 	// the profile will be attached after this instance is constructed
 	m_id = m_nextID++;
 
-	m_flNextBotThink = 0.0f;
 	m_flNextFullBotThink = 0.0f;
-	m_flPreviousCommandTime = 0.0f;
+	m_frameAccumulator = g_flBotCommandInterval;
+	m_msecVal = (unsigned char)(g_flBotCommandInterval * 1000.0f);
 	m_isRunning = true;
 	m_isCrouching = false;
 	m_forwardSpeed = 0.0f;
@@ -40,7 +40,8 @@ bool CBot::Initialize(const BotProfile *profile, edict_t *pEdict)
 	m_index = ENTINDEX(pEdict);
 	pev = &pEdict->v;
 
-	m_flPreviousCommandTime = gpGlobals->time;
+	// tick on the next frame
+	m_frameAccumulator = g_flBotCommandInterval;
 	return true;
 }
 
@@ -49,9 +50,7 @@ void CBot::Spawn()
 	// Make sure everyone knows we are a bot
 	pev->flags |= (FL_CLIENT | FL_FAKECLIENT);
 
-	m_flNextBotThink = gpGlobals->time + g_flBotCommandInterval;
 	m_flNextFullBotThink = gpGlobals->time + g_flBotFullThinkInterval;
-	m_flPreviousCommandTime = gpGlobals->time;
 
 	m_isRunning = true;
 	m_isCrouching = false;
@@ -67,28 +66,74 @@ void CBot::Spawn()
 	SpawnBot();
 }
 
-// Invoked by the bot manager every server frame.
-// The AI runs at the original rates (upkeep 30Hz, full update 10Hz), but a
-// movement command is sent every frame: a fake client only moves when the
-// plugin runs its usercmd.
+// One AI tick, run by the bot manager at a fixed rate (see NextThinkTick).
+// Upkeep and the movement command run every tick (30Hz, as in CSBot); the
+// full update runs at 10Hz.
 void CBot::BotThink()
 {
-	if (gpGlobals->time >= m_flNextBotThink)
+	Upkeep();
+
+	if (gpGlobals->time >= m_flNextFullBotThink)
 	{
-		m_flNextBotThink = gpGlobals->time + g_flBotCommandInterval;
+		m_flNextFullBotThink = gpGlobals->time + g_flBotFullThinkInterval;
 
-		Upkeep();
-
-		if (gpGlobals->time >= m_flNextFullBotThink)
-		{
-			m_flNextFullBotThink = gpGlobals->time + g_flBotFullThinkInterval;
-
-			ResetCommand();
-			Update();
-		}
+		ResetCommand();
+		Update();
 	}
 
 	ExecuteCommand();
+}
+
+// Bot think timing, ported from jk_botti (BotThinkUpdateFrameTiming and
+// StartFrame). Every command used to carry the time since the previous one
+// truncated to whole milliseconds, so the fraction was lost on every frame.
+// pfnRunPlayerMove advances the player's animation by that msec, so a bot
+// on a fast server (1.5ms frames sent as 1ms, ...) animated and moved
+// slower than real time. Instead, bots now think at a fixed rate, send a
+// whole msec and carry the leftover fraction over to the next tick.
+
+// Returns true if a tick is due, and consumes its time
+bool CBot::NextThinkTick()
+{
+	if (m_frameAccumulator < g_flBotCommandInterval)
+		return false;
+
+	m_frameAccumulator -= g_flBotCommandInterval;
+	UpdateFrameTiming();
+	return true;
+}
+
+// Call after a frame with ticks: spreads bots over different server frames
+void CBot::JitterThinkTime()
+{
+	m_frameAccumulator -= g_flBotCommandInterval * RANDOM_FLOAT(-0.05f, 0.05f);
+}
+
+// Pick the msec for this tick's command
+void CBot::UpdateFrameTiming()
+{
+	const float msec = g_flBotCommandInterval * 1000.0f;
+
+	if (msec < 1.0f)
+	{
+		// too small for the engine: simulate 1ms, putting us ahead
+		m_msecVal = 1;
+		m_frameAccumulator += g_flBotCommandInterval - 0.001f;
+		return;
+	}
+
+	if (msec > 100.0f)
+	{
+		// too large for the engine: simulate 100ms, the rest is owed to the next tick
+		m_msecVal = 100;
+		m_frameAccumulator += g_flBotCommandInterval - 0.1f;
+		return;
+	}
+
+	// send the whole milliseconds, and keep the fraction so it isn't lost
+	const float msWhole = floorf(msec);
+	m_msecVal = (unsigned char)msWhole;
+	m_frameAccumulator += (msec - msWhole) / 1000.0f;
 }
 
 void CBot::MoveForward()
@@ -317,10 +362,8 @@ bool CBot::IsUsingScope() const
 
 void CBot::ExecuteCommand()
 {
-	unsigned char adjustedMSec;
-
-	// Adjust msec to command time interval
-	adjustedMSec = ThrottledMsec();
+	// msec for this tick, chosen by UpdateFrameTiming()
+	const unsigned char adjustedMSec = m_msecVal;
 
 	unsigned short buttons = m_buttonFlags;
 	if (IsCrouching())
@@ -345,9 +388,6 @@ void CBot::ExecuteCommand()
 	// player model is "munged"
 	pev->angles = pev->v_angle;
 	pev->angles.x /= -3.0f;
-
-	// save the command time
-	m_flPreviousCommandTime = gpGlobals->time;
 
 	// Run the command
 	g_engfuncs.pfnRunPlayerMove(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, botCmd.impulse, adjustedMSec);
@@ -390,24 +430,6 @@ void CBot::ResetCommand()
 	m_strafeSpeed = 0.0f;
 	m_verticalSpeed = 0.0f;
 	m_buttonFlags = 0;
-}
-
-unsigned char CBot::ThrottledMsec() const
-{
-	int iNewMsec;
-
-	// Estimate Msec to use for this command based on time passed from the previous command
-	iNewMsec = int((gpGlobals->time - m_flPreviousCommandTime) * 1000);
-
-	// Doh, bots are going to be slower than they should if this happens.
-	// Upgrade that CPU or use less bots!
-	if (iNewMsec > 255)
-		iNewMsec = 255;
-
-	if (iNewMsec < 1)
-		iNewMsec = 1;
-
-	return (unsigned char)iNewMsec;
 }
 
 // Do a "client command" - useful for selecting weapons, etc.

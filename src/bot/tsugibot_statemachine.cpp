@@ -120,7 +120,7 @@ bool CTsugiBot::TryToScavenge(float minScore)
 
 void CTsugiBot::StopScavenging(bool nothingFound)
 {
-	m_scavengeCooldown.Start(nothingFound ? RANDOM_FLOAT(4.0f, 8.0f) : RANDOM_FLOAT(10.0f, 20.0f));
+	m_scavengeCooldown.Start(nothingFound ? RANDOM_FLOAT(4.0f, 8.0f) : RANDOM_FLOAT(5.0f, 10.0f));
 	Idle();
 }
 

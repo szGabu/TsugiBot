@@ -1024,6 +1024,14 @@ static void UpdateItems(int i, edict_t *player, unsigned short buttons)
 		if (!strcmp(cls, "item_battery") && player->v.armorvalue < 100.0f) { player->v.armorvalue = std::min(100.0f, player->v.armorvalue + 15.0f); taken = true; }
 		else if (!strcmp(cls, "item_healthkit") && player->v.health < 100.0f) { player->v.health = std::min(100.0f, player->v.health + 25.0f); taken = true; }
 		else if (!strcmp(cls, "ammo_9mmclip") && g_player[i].ammo < 250) { g_player[i].ammo = std::min(250, g_player[i].ammo + 50); SendAmmo(i); taken = true; }
+		else if (!strcmp(cls, "weapon_9mmAR") && !(player->v.weapons & (1 << WEAPON_MP5)))
+		{
+			player->v.weapons |= (1 << WEAPON_MP5);
+			g_player[i].ammo = std::max(g_player[i].ammo, 150);
+			g_player[i].clip = 50;
+			SendAmmo(i);
+			taken = true;
+		}
 
 		if (taken)
 		{
@@ -1069,10 +1077,15 @@ static void SpawnPlayer(int i)
 
 	if (g_itemsMode)
 	{
-		// hurt, no armor, wearing the HEV suit (needed by chargers)
+		// hurt, no armor, only a crowbar, wearing the HEV suit (needed by chargers)
 		e->v.health = 40;
 		e->v.armorvalue = 0;
-		e->v.weapons |= (1u << 31);
+		e->v.weapons = (1 << WEAPON_CROWBAR) | (1u << 31);
+		ps.activeWeapon = WEAPON_CROWBAR;
+		ps.clip = 0;
+		ps.ammo = 0;
+		SendCurWeapon(i);
+		SendAmmo(i);
 	}
 	ps.lastPos = spot;
 
@@ -1419,6 +1432,7 @@ int main(int argc, char **argv)
 		SpawnItem("item_healthkit", Vector(-300, -500, 0));
 		SpawnItem("item_battery", Vector(400, 450, 0));
 		SpawnItem("ammo_9mmclip", Vector(300, -500, 0));
+		SpawnItem("weapon_9mmAR", Vector(-450, 700, 0));
 		SpawnCharger("func_recharge", Vector(-1028, -232, 32), Vector(-1020, -200, 80), 30);
 		SpawnCharger("func_healthcharger", Vector(-1028, 200, 32), Vector(-1020, 232, 80), 50);
 	}
@@ -1494,7 +1508,9 @@ int main(int argc, char **argv)
 
 		auto picked = [](const char *cls) { for (auto &s : g_pickLog) if (s == cls) return true; return false; };
 		bool batteryFirst = !g_pickLog.empty() && g_pickLog[0] == "item_battery";
-		pass = batteryFirst && picked("item_healthkit") && picked("func_recharge") && picked("func_healthcharger");
+		bool armedNext = g_pickLog.size() > 1 && g_pickLog[1] == "weapon_9mmAR";
+		printf("[harness] armed right after the battery: %s\n", armedNext ? "yes" : "no");
+		pass = batteryFirst && armedNext && picked("item_healthkit") && picked("func_recharge") && picked("func_healthcharger");
 		printf("[harness] battery first: %s, healthkit: %s, suit charger: %s, health charger: %s\n", batteryFirst ? "yes" : "no",
 			picked("item_healthkit") ? "yes" : "no", picked("func_recharge") ? "yes" : "no", picked("func_healthcharger") ? "yes" : "no");
 	}
