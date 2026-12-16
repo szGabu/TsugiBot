@@ -235,8 +235,16 @@ inline void CBot::SetModel(const char *modelName)
 inline float CBot::GetMoveSpeed()
 {
 	float speed = pev->maxspeed;
+
+	// Half-Life never sets a player's maxspeed: the engine then uses sv_maxspeed
 	if (speed <= 0.0f)
-		speed = 270.0f;
+	{
+		static cvar_t *sv_maxspeed = nullptr;
+		if (!sv_maxspeed)
+			sv_maxspeed = CVAR_GET_POINTER("sv_maxspeed");
+
+		speed = (sv_maxspeed && sv_maxspeed->value > 0.0f) ? sv_maxspeed->value : 320.0f;
+	}
 
 	if (m_isRunning || m_isCrouching)
 		return speed;

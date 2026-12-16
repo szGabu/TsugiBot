@@ -85,6 +85,8 @@ void AttackState::OnEnter(CTsugiBot *me)
 				else
 					crouchChance = 20.0f * (1.0f - me->GetProfile()->GetAggression());
 
+				crouchChance *= TheGameKind().crouchAndHoldScale;
+
 				if (RANDOM_FLOAT(0.0f, 100.0f) < crouchChance)
 				{
 					// make sure we can still see if we crouch
@@ -129,6 +131,12 @@ void AttackState::OnEnter(CTsugiBot *me)
 
 	// high skill bots always dodge if outnumbered, or they see a sniper
 	if (skill > 0.5f && me->IsOutnumbered())
+	{
+		dodgeChance = 100.0f;
+	}
+
+	// fast paced games: everyone keeps moving while shooting
+	if (TheGameKind().alwaysDodge)
 	{
 		dodgeChance = 100.0f;
 	}
@@ -184,7 +192,7 @@ void AttackState::OnUpdate(CTsugiBot *me)
 		// If we've been fighting this battle for awhile, we're "pinned down" and
 		// need to do something else.
 		// If we are outnumbered, retreat.
-		bool isPinnedDown = (gpGlobals->time > m_pinnedDownTimestamp);
+		bool isPinnedDown = TheGameKind().pinnedDownRetreat && (gpGlobals->time > m_pinnedDownTimestamp);
 
 		if (isPinnedDown ||
 			(me->IsOutnumbered() && m_isCoward) ||
@@ -337,7 +345,7 @@ void AttackState::OnUpdate(CTsugiBot *me)
 				// decide whether we should hide and "ambush" our enemy
 				if (m_haveSeenEnemy && !m_didAmbushCheck)
 				{
-					const float hideChance = 33.3f;
+					const float hideChance = TheGameKind().ambushHideChance;
 
 					if (RANDOM_FLOAT(0.0, 100.0f) < hideChance)
 					{
@@ -382,7 +390,7 @@ void AttackState::OnUpdate(CTsugiBot *me)
 	}
 
 	// if we haven't seen our enemy for a long time, chase after them
-	float chaseTime = 2.0f + 2.0f * (1.0f - me->GetProfile()->GetAggression());
+	float chaseTime = (2.0f + 2.0f * (1.0f - me->GetProfile()->GetAggression())) * TheGameKind().chaseTimeScale;
 
 	// if we are sniping, be very patient
 	if (me->IsUsingSniperRifle())
@@ -434,6 +442,8 @@ void AttackState::OnUpdate(CTsugiBot *me)
 	// If sniping or crouching, stand still.
 	if (m_dodge && !me->IsUsingSniperRifle() && !m_crouchAndHold)
 	{
+		const GameKindProfile &kind = TheGameKind();
+
 		Vector toEnemy = pEnemy->v.origin - me->pev->origin;
 		float range = toEnemy.Length2D();
 
@@ -443,7 +453,7 @@ void AttackState::OnUpdate(CTsugiBot *me)
 		float maxRange = me->GetCombatRange() + hysterisRange;
 
 		// move towards (or away from) enemy if we are using a knife, behind a corner, or we aren't very skilled
-		if (me->GetProfile()->GetSkill() < 0.66f || !me->IsEnemyVisible())
+		if (kind.keepCombatRangeAllSkills || me->GetProfile()->GetSkill() < 0.66f || !me->IsEnemyVisible())
 		{
 			if (range > maxRange)
 				me->MoveForward();
@@ -453,7 +463,7 @@ void AttackState::OnUpdate(CTsugiBot *me)
 
 		// don't dodge if enemy is facing away
 		const float dodgeRange = 2000.0f;
-		if (range > dodgeRange || !me->IsPlayerFacingMe(pEnemy))
+		if (range > dodgeRange || (!kind.dodgeWhenNotFaced && !me->IsPlayerFacingMe(pEnemy)))
 		{
 			m_dodgeState = STEADY_ON;
 			m_nextDodgeStateTimestamp = 0.0f;
@@ -467,7 +477,9 @@ void AttackState::OnUpdate(CTsugiBot *me)
 			{
 				// high-skill bots may jump when first engaging the enemy (if they are moving)
 				const float jumpChance = 33.3f;
-				if (m_firstDodge && me->GetProfile()->GetSkill() > 0.5f && RANDOM_FLOAT(0, 100) < jumpChance && !me->IsNotMoving())
+				if (kind.dodgeJumps && !me->IsNotMoving())
+					next = RANDOM_LONG(0, NUM_ATTACK_STATES - 1);
+				else if (m_firstDodge && me->GetProfile()->GetSkill() > 0.5f && RANDOM_FLOAT(0, 100) < jumpChance && !me->IsNotMoving())
 					next = RANDOM_LONG(0, NUM_ATTACK_STATES - 1);
 				else
 					next = RANDOM_LONG(0, NUM_ATTACK_STATES - 2);
@@ -475,7 +487,7 @@ void AttackState::OnUpdate(CTsugiBot *me)
 			while (!m_firstDodge && next == m_dodgeState);
 
 			m_dodgeState = (DodgeStateType)next;
-			m_nextDodgeStateTimestamp = gpGlobals->time + RANDOM_FLOAT(0.3f, 1.0f);
+			m_nextDodgeStateTimestamp = gpGlobals->time + RANDOM_FLOAT(kind.dodgeIntervalMin, kind.dodgeIntervalMax);
 			m_firstDodge = false;
 		}
 

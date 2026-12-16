@@ -68,6 +68,16 @@ void HuntState::OnUpdate(CTsugiBot *me)
 		return;
 	}
 
+	// keep an eye out for valuable items (a battery, a new weapon) on the way
+	if (m_scavengeCheckTimer.IsElapsed())
+	{
+		m_scavengeCheckTimer.Start(RANDOM_FLOAT(2.0f, 4.0f));
+
+		const float worthDetourScore = 30.0f;
+		if (me->TryToScavenge(worthDetourScore))
+			return;
+	}
+
 	// look around
 	me->UpdateLookAround();
 

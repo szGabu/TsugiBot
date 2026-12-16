@@ -124,6 +124,8 @@ void CTsugiBotManager::ServerActivate()
 
 	TheBotProfiles->Init(cv_bot_profile_db.string);
 
+	UpdateGameKind();
+
 	LoadNavigationMap();
 
 	m_bServerActive = true;
@@ -579,6 +581,7 @@ void CTsugiBotManager::MonitorBotCVars()
 			DrawDanger();
 
 		MaintainBotQuota();
+		UpdateGameKind();
 		m_flNextCVarCheck = gpGlobals->time + 0.3f;
 	}
 }
