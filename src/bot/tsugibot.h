@@ -802,6 +802,11 @@ private:
 	bool CanShootThroughWall(const Vector &target, float maxThickness);
 	bool IsAimOnTarget(const Vector &spot, float halfSize) const;	// is our view (yaw) on the given spot
 
+	// other fire modes (see BotWeaponAltFire)
+	bool ShouldUseAltFire(const BotWeaponInfo *weapon, float rangeToEnemy) const;	// would the other mode beat the primary fire here
+	void AttackWith(const BotWeaponInfo *weapon, float rangeToEnemy);				// pull the right trigger for this range
+	float GetProjectileLift(const BotWeaponInfo *weapon, float rangeToEnemy) const;	// how far above the target to aim a lobbed shot, 0 = not lobbing
+
 	float m_chargeStartTime;				// when we started holding the charge button, 0 = not charging
 	int m_chargeWeaponId;					// the weapon we are charging
 	bool m_isChargeWallShot;				// we're about to fire our charge at an enemy behind a wall

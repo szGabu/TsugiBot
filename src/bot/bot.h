@@ -111,6 +111,9 @@ public:
 	virtual void SecondaryAttack();
 	virtual void Reload();
 
+	// Press buttons for this command, like PrimaryAttack() does for IN_ATTACK
+	void PressButtons(unsigned short buttons) { m_buttonFlags |= buttons; }
+
 	// Keep buttons down across commands until told otherwise (charging a
 	// weapon). Unlike the other buttons, ResetCommand() doesn't release them.
 	void HoldButtons(unsigned short buttons) { m_heldButtons = buttons; }

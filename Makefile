@@ -152,4 +152,5 @@ $(OUTDIR)/fake_engine: tests/fake_engine.cpp
 test: $(LINUX_TARGET) $(OUTDIR)/fake_engine
 	cd $(OUTDIR) && mkdir -p harnessgame/addons/tsugibot && cp ../addons/tsugibot/BotProfile.db harnessgame/addons/tsugibot/ && \
 		./fake_engine ./$(NAME)_i386.so full && ./fake_engine ./$(NAME)_i386.so team && \
-		./fake_engine ./$(NAME)_i386.so items && ./fake_engine ./$(NAME)_i386.so gauss
+		./fake_engine ./$(NAME)_i386.so items && ./fake_engine ./$(NAME)_i386.so gauss && \
+		./fake_engine ./$(NAME)_i386.so altfire

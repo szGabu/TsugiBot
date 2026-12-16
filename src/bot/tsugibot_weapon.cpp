@@ -75,7 +75,7 @@ void CTsugiBot::FireWeaponAtEnemy()
 						{
 							// since we've given ourselves away - run!
 							ForceRun(5.0f);
-							PrimaryAttack();
+							AttackWith(weapon, rangeToEnemy);
 						}
 					}
 					else if (ShouldChargeWeapon(weapon, rangeToEnemy))
@@ -86,7 +86,7 @@ void CTsugiBot::FireWeaponAtEnemy()
 					}
 					else
 					{
-						PrimaryAttack();
+						AttackWith(weapon, rangeToEnemy);
 					}
 				}
 
@@ -161,6 +161,101 @@ bool CTsugiBot::IsAimOnTarget(const Vector &spot, float halfSize) const
 	real_t aimTolerance = Q_cos(Q_atan(halfSize / Q_max(range, 1.0f)));
 
 	return onTarget > aimTolerance;
+}
+
+// ---------------------------------------------------------------------------
+// Other fire modes. Weapons with a BotWeaponAltFire (glock rapid fire, MP5
+// grenades, shotgun double barrel) switch to it when the range is right.
+// ---------------------------------------------------------------------------
+
+static float GetProjectileDrop(const BotWeaponInfo *weapon, float range);
+
+bool CTsugiBot::ShouldUseAltFire(const BotWeaponInfo *weapon, float rangeToEnemy) const
+{
+	if (!weapon || !weapon->altFire.IsValid())
+		return false;
+
+	const BotWeaponAltFire &alt = weapon->altFire;
+	if (rangeToEnemy < alt.minRange || rangeToEnemy > alt.maxRange)
+		return false;
+
+	const BotWeaponState *ws = GetWeaponState();
+	if (!ws)
+		return false;
+
+	// not enough rounds in the clip (pressing it anyway starts a reload)
+	if (alt.minClip > 0 && ws->activeId == weapon->id && ws->clip >= 0 && ws->clip < alt.minClip)
+		return false;
+
+	// nothing to launch
+	if (alt.usesAmmo2)
+	{
+		if (weapon->ammo2 < 0 || weapon->ammo2 >= MAX_BOT_AMMO_SLOTS || ws->ammo[weapon->ammo2] <= 0)
+			return false;
+	}
+
+	if (alt.projectileSpeed > 0.0f)
+	{
+		// launchers don't fire underwater
+		if (pev->waterlevel == 3)
+			return false;
+
+		// only with a clear line to our enemy: a lob can't find them round a corner
+		if (!IsEnemyVisible() || !m_enemy.IsValid())
+			return false;
+
+		// a low ceiling or a ledge on the way up would catch our own grenade
+		if (alt.minRange > 0.0f)
+		{
+			const Vector src = GetEyePosition();
+			Vector arc = m_enemy->v.origin - src;
+			arc.z += GetProjectileDrop(weapon, rangeToEnemy);
+
+			TraceResult result;
+			UTIL_TraceLine(src, src + arc.Normalize() * alt.minRange, ignore_monsters, ignore_glass, ENT(pev), &result);
+			if (result.flFraction < 1.0f)
+				return false;
+		}
+	}
+
+	return true;
+}
+
+void CTsugiBot::AttackWith(const BotWeaponInfo *weapon, float rangeToEnemy)
+{
+	if (ShouldUseAltFire(weapon, rangeToEnemy))
+	{
+		// the weapon fires the other mode whenever it's ready, and the primary
+		// in between where the cooldowns allow it
+		PressButtons(weapon->altFire.button);
+	}
+
+	PrimaryAttack();
+}
+
+float CTsugiBot::GetProjectileLift(const BotWeaponInfo *weapon, float rangeToEnemy) const
+{
+	if (!weapon || weapon->altFire.projectileSpeed <= 0.0f)
+		return 0.0f;
+
+	if (!ShouldUseAltFire(weapon, rangeToEnemy))
+		return 0.0f;
+
+	return GetProjectileDrop(weapon, rangeToEnemy);
+}
+
+// How far a lobbed alt fire projectile drops over the given range
+static float GetProjectileDrop(const BotWeaponInfo *weapon, float range)
+{
+	float gravity = CVAR_GET_FLOAT("sv_gravity");
+	if (gravity <= 0.0f)
+		gravity = 800.0f;
+
+	gravity *= weapon->altFire.projectileGravity;
+
+	// how far it drops on the way (flat trajectory approximation)
+	const float flightTime = range / weapon->altFire.projectileSpeed;
+	return 0.5f * gravity * flightTime * flightTime;
 }
 
 // ---------------------------------------------------------------------------
@@ -245,7 +340,7 @@ void CTsugiBot::UpdateChargedFire()
 	}
 
 	// out of ammo: the weapon fires the charge by itself. Underwater it fizzles.
-	if (!HasWeaponAmmo(weapon) || pev->waterlevel == 3)
+	if (TheBotWeapons.GetTotalAmmo(m_index, weapon) == 0 || pev->waterlevel == 3)
 	{
 		StopChargingWeapon();
 		return;

@@ -65,6 +65,8 @@ struct PlayerState
 
 	// gauss ("gauss" mode), after dlls/gauss.cpp
 	int uranium;
+	int grenades;		// AR grenades ("altfire" mode)
+	int spawns;
 	int gaussInAttack;		// 0 idle, 1 spinning up, 2 charging
 	float gaussStartCharge, gaussIdle, gaussNextAmmoBurn, gaussAmmoStartCharge, nextAttack;
 };
@@ -904,11 +906,19 @@ static void Console(const char *cmd)
 // ---------------------------------------------------------------------------
 // fake game DLL
 // ---------------------------------------------------------------------------
-static const int WEAPON_CROWBAR = 1, WEAPON_MP5 = 4, WEAPON_GAUSS = 7;
+static const int WEAPON_CROWBAR = 1, WEAPON_GLOCK = 2, WEAPON_MP5 = 4, WEAPON_SHOTGUN = 5, WEAPON_GAUSS = 7;
+static const int AMMO_ARGRENADES = 4;
+static bool IsGun(int w) { return w == WEAPON_MP5 || w == WEAPON_GLOCK || w == WEAPON_SHOTGUN; }
+
+// "altfire" mode: each bot gets a glock, an MP5 with grenades or a shotgun
+static bool g_altMode = false;
+static int g_altUses[8], g_altEmpty = 0, g_altReloads = 0;
+static float g_altMin[8] = { 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 1e9f }, g_altMax[8];
 static const int AMMO_URANIUM = 3;
 static bool g_gaussMode = false;
 
 // gauss statistics
+static int g_gaussClicks = 0;	// primary fire with 1 cell: only clicks
 static int g_gaussCharged = 0, g_gaussPrimary = 0, g_gaussZaps = 0, g_gaussWasted = 0, g_gaussForced = 0;
 static float g_gaussMinHeld = 1e9f, g_gaussMaxHeld = 0.0f, g_gaussHeldSum = 0.0f;
 
@@ -918,7 +928,7 @@ static void SendCurWeapon(int i)
 	E_MessageBegin(MSG_ONE, MSG_CURWEAPON, nullptr, &g_edicts[i]);
 	E_WriteByte(1);
 	E_WriteByte(ps.activeWeapon);
-	E_WriteByte(ps.activeWeapon == WEAPON_MP5 ? ps.clip : 255);
+	E_WriteByte(IsGun(ps.activeWeapon) ? ps.clip : 255);
 	E_MessageEnd();
 }
 
@@ -943,6 +953,8 @@ static void SendWeaponList(int i)
 	struct { const char *name; int ammo1, max1, slot, pos, id; } list[] = {
 		{ "weapon_crowbar", -1, -1, 0, 0, WEAPON_CROWBAR },
 		{ "weapon_9mmAR", 2, 250, 2, 0, WEAPON_MP5 },
+		{ "weapon_9mmhandgun", 2, 250, 1, 0, WEAPON_GLOCK },
+		{ "weapon_shotgun", 2, 250, 2, 1, WEAPON_SHOTGUN },
 		{ "weapon_gauss", AMMO_URANIUM, 100, 3, 1, WEAPON_GAUSS },
 	};
 	for (auto &w : list)
@@ -950,7 +962,8 @@ static void SendWeaponList(int i)
 		E_MessageBegin(MSG_ONE, MSG_WEAPONLIST, nullptr, &g_edicts[i]);
 		E_WriteString(w.name);
 		E_WriteByte(w.ammo1); E_WriteByte(w.max1);
-		E_WriteByte(-1); E_WriteByte(-1);
+		bool grenades = g_altMode && w.id == WEAPON_MP5;
+		E_WriteByte(grenades ? AMMO_ARGRENADES : -1); E_WriteByte(grenades ? 10 : -1);
 		E_WriteByte(w.slot); E_WriteByte(w.pos); E_WriteByte(w.id); E_WriteByte(0);
 		E_MessageEnd();
 	}
@@ -1118,6 +1131,19 @@ static void SpawnPlayer(int i)
 	ps.gaussInAttack = 0;
 	ps.nextAttack = 0.0f;
 
+	if (g_altMode)
+	{
+		// one of the three alt fire weapons, by turns
+		static const int guns[3] = { WEAPON_GLOCK, WEAPON_MP5, WEAPON_SHOTGUN };
+		int gun = guns[(i + ps.spawns++) % 3];
+		e->v.weapons = (1 << WEAPON_CROWBAR) | (1 << gun);
+		ps.activeWeapon = gun;
+		ps.grenades = gun == WEAPON_MP5 ? 10 : 0;
+		E_MessageBegin(MSG_ONE, MSG_AMMOX, nullptr, e);
+		E_WriteByte(AMMO_ARGRENADES); E_WriteByte(ps.grenades);
+		E_MessageEnd();
+	}
+
 	if (g_gaussMode)
 	{
 		// a gauss and a crowbar
@@ -1125,7 +1151,7 @@ static void SpawnPlayer(int i)
 		ps.activeWeapon = WEAPON_GAUSS;
 		ps.clip = 0;
 		ps.ammo = 0;
-		ps.uranium = 100;
+		ps.uranium = 41;	// odd, so bots end up with a single cell
 		SendUranium(i);
 	}
 
@@ -1164,6 +1190,8 @@ static void Game_ClientCommand(edict_t *e)
 	const char *cmd = E_Cmd_Argv(0);
 	if (!strcmp(cmd, "weapon_crowbar")) { g_player[i].activeWeapon = WEAPON_CROWBAR; SendCurWeapon(i); }
 	else if (!strcmp(cmd, "weapon_9mmAR")) { g_player[i].activeWeapon = WEAPON_MP5; SendCurWeapon(i); }
+	else if (!strcmp(cmd, "weapon_9mmhandgun") && (e->v.weapons & (1 << WEAPON_GLOCK))) { g_player[i].activeWeapon = WEAPON_GLOCK; SendCurWeapon(i); }
+	else if (!strcmp(cmd, "weapon_shotgun") && (e->v.weapons & (1 << WEAPON_SHOTGUN))) { g_player[i].activeWeapon = WEAPON_SHOTGUN; SendCurWeapon(i); }
 	else if (!strcmp(cmd, "weapon_gauss") && (e->v.weapons & (1 << WEAPON_GAUSS)))
 	{
 		g_player[i].activeWeapon = WEAPON_GAUSS;
@@ -1199,7 +1227,7 @@ static void FireWeapon(int i)
 	if (g_time < ps.nextFire)
 		return;
 
-	if (ps.activeWeapon == WEAPON_MP5)
+	if (IsGun(ps.activeWeapon))
 	{
 		if (ps.clip <= 0) return;
 		ps.clip--;
@@ -1212,11 +1240,11 @@ static void FireWeapon(int i)
 	}
 
 	ps.shotsFired++;
-	E_EmitSound(e, CHAN_WEAPON, ps.activeWeapon == WEAPON_MP5 ? "weapons/hks1.wav" : "weapons/cbar_miss1.wav", 1.0f, ATTN_NORM, 0, 100);
+	E_EmitSound(e, CHAN_WEAPON, IsGun(ps.activeWeapon) ? "weapons/hks1.wav" : "weapons/cbar_miss1.wav", 1.0f, ATTN_NORM, 0, 100);
 
 	E_MakeVectors(e->v.v_angle + e->v.punchangle);
 	Vector src = e->v.origin + e->v.view_ofs;
-	float range = ps.activeWeapon == WEAPON_MP5 ? 8192.0f : 48.0f;
+	float range = IsGun(ps.activeWeapon) ? 8192.0f : 48.0f;
 	// a bit of spread
 	Vector dir = g_globals.v_forward + g_globals.v_right * E_RandomFloat(-0.03f, 0.03f) + g_globals.v_up * E_RandomFloat(-0.03f, 0.03f);
 	TraceResult tr;
@@ -1234,7 +1262,7 @@ static void FireWeapon(int i)
 				return;
 			}
 			g_enemyHits++;
-			float dmg = ps.activeWeapon == WEAPON_MP5 ? 8.0f : 10.0f;
+			float dmg = IsGun(ps.activeWeapon) ? 8.0f : 10.0f;
 			tr.pHit->v.health -= dmg;
 			tr.pHit->v.dmg_take += dmg;
 			tr.pHit->v.dmg_inflictor = e;
@@ -1242,6 +1270,52 @@ static void FireWeapon(int i)
 				Kill(v, i);
 		}
 	}
+}
+
+// secondary fire of the glock, MP5 and shotgun ("altfire" mode)
+static void AltFire(int i)
+{
+	edict_t *e = &g_edicts[i];
+	PlayerState &ps = g_player[i];
+	if (g_time < ps.nextFire)
+		return;
+
+	// range to the nearest enemy (one we just killed counts: the button is
+	// still down for a moment after the kill)
+	float range = 1e9f;
+	for (int j = 1; j <= MAX_PLAYERS; j++)
+	{
+		if (j == i || !g_player[j].inUse) continue;
+		if (g_edicts[j].v.deadflag != DEAD_NO && g_time - g_player[j].deathTime > 0.5f) continue;
+		range = std::min(range, (g_edicts[j].v.origin - e->v.origin).Length());
+	}
+
+	int w = ps.activeWeapon;
+	if (w == WEAPON_MP5)
+	{
+		if (ps.grenades <= 0) { g_altEmpty++; ps.nextFire = g_time + 0.15f; return; }
+		ps.grenades--;
+		E_MessageBegin(MSG_ONE, MSG_AMMOX, nullptr, e);
+		E_WriteByte(AMMO_ARGRENADES); E_WriteByte(ps.grenades);
+		E_MessageEnd();
+		ps.nextFire = g_time + 1.0f;
+	}
+	else if (w == WEAPON_SHOTGUN)
+	{
+		if (ps.clip <= 1) { g_altReloads++; ps.nextFire = g_time + 0.5f; return; }	// HL starts a reload
+		ps.clip--;
+		FireWeapon(i);
+		ps.nextFire = g_time + 1.5f;
+	}
+	else
+	{
+		FireWeapon(i);
+		ps.nextFire = g_time + 0.2f;
+	}
+
+	g_altUses[w]++;
+	g_altMin[w] = std::min(g_altMin[w], range);
+	g_altMax[w] = std::max(g_altMax[w], range);
 }
 
 // hitscan with fixed damage, used by the gauss
@@ -1348,7 +1422,7 @@ static void GaussThink(int i, unsigned short buttons)
 		// CGauss::PrimaryAttack (a charge in progress is thrown away)
 		if (g_time < ps.nextFire) return;
 		if (ps.gaussInAttack != 0) g_gaussWasted++;
-		if (ps.uranium < 2) { ps.nextAttack = g_time + 0.5f; ps.gaussInAttack = 0; return; }
+		if (ps.uranium < 2) { g_gaussClicks++; ps.nextAttack = g_time + 0.5f; ps.gaussInAttack = 0; return; }
 		ps.uranium -= 2; SendUranium(i);
 		g_gaussPrimary++;
 		GaussStartFire(i, true);
@@ -1426,7 +1500,7 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 	e->v.flags |= FL_ONGROUND;
 	e->v.angles = Vector(e->v.v_angle.x / -3.0f, e->v.v_angle.y, 0);
 
-	if (buttons & IN_RELOAD && ps.activeWeapon == WEAPON_MP5 && ps.clip < 50 && ps.ammo > 0)
+	if (buttons & IN_RELOAD && IsGun(ps.activeWeapon) && ps.clip < 50 && ps.ammo > 0)
 	{
 		int take = std::min(50 - ps.clip, ps.ammo);
 		ps.clip += take; ps.ammo -= take;
@@ -1435,6 +1509,8 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 
 	if (ps.activeWeapon == WEAPON_GAUSS)
 		GaussThink(i, buttons);
+	else if (g_altMode && (buttons & IN_ATTACK2) && IsGun(ps.activeWeapon))
+		AltFire(i);
 	else if (buttons & IN_ATTACK)
 		FireWeapon(i);
 
@@ -1617,6 +1693,10 @@ int main(int argc, char **argv)
 	if (!strcmp(mode, "gauss"))
 		g_gaussMode = true;
 
+	// bots should use each weapon's secondary fire at the right range only
+	if (!strcmp(mode, "altfire"))
+		g_altMode = true;
+
 	if (!strcmp(mode, "items"))
 	{
 		// one bot alone with items and chargers: it should collect them, battery first
@@ -1708,13 +1788,32 @@ int main(int argc, char **argv)
 	}
 	if (g_gaussMode)
 	{
+		printf("[harness] gauss: empty clicks with one cell=%d\n", g_gaussClicks);
 		printf("[harness] gauss: charged=%d (forced by empty ammo %d) primary=%d overcharged=%d wasted charges=%d held min=%.2f avg=%.2f max=%.2f\n",
 			g_gaussCharged, g_gaussForced, g_gaussPrimary, g_gaussZaps, g_gaussWasted,
 			g_gaussCharged > g_gaussForced ? g_gaussMinHeld : 0.0f, g_gaussCharged ? g_gaussHeldSum / g_gaussCharged : 0.0f, g_gaussMaxHeld);
 
 		// every charged shot the bot let go of (not forced by running dry) must be a full charge
 		bool fullCharges = g_gaussCharged > g_gaussForced && g_gaussMinHeld >= 1.5f;
+		// a click right after the second to last shot is fine (the trigger is
+		// still down for a moment); a bot that keeps clicking isn't
+		pass = pass && g_gaussClicks <= 3;
 		pass = pass && g_gaussCharged > 0 && g_gaussZaps == 0 && g_gaussWasted == 0 && fullCharges;
+	}
+	if (g_altMode)
+	{
+		const char *names[8] = { "", "", "glock", "", "mp5 grenade", "shotgun double", "", "" };
+		for (int w : { WEAPON_GLOCK, WEAPON_MP5, WEAPON_SHOTGUN })
+			printf("[harness] alt fire %s: %d uses, range %.0f..%.0f\n", names[w], g_altUses[w], g_altUses[w] ? g_altMin[w] : 0.0f, g_altMax[w]);
+		printf("[harness] alt fire with no grenades: %d, double barrel with one shell: %d\n", g_altEmpty, g_altReloads);
+
+		// glock fast fire only up close, grenades never close enough to hurt the
+		// shooter (250 radius), double barrel only point blank (ranges are 3D
+		// from origin to origin, so allow some slack over the bot's 2D ranges)
+		bool glockOk = g_altUses[WEAPON_GLOCK] > 0 && g_altMax[WEAPON_GLOCK] < 450.0f;
+		bool grenadeOk = g_altUses[WEAPON_MP5] > 0 && g_altMin[WEAPON_MP5] >= 250.0f;
+		bool shotgunOk = g_altMax[WEAPON_SHOTGUN] < 260.0f;
+		pass = pass && glockOk && grenadeOk && shotgunOk && g_altEmpty == 0 && g_altReloads == 0;
 	}
 	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
 	return pass ? 0 : 3;
