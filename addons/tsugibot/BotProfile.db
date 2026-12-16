@@ -16,7 +16,14 @@
 //   WeaponPreference weapon entity names, best first ("weapon_" is optional).
 //                    Several lines are allowed. Unknown names are ignored, so
 //                    one file can list weapons of several mods.
-//   Skin             player model to use (team games pick teams by model)
+//   Model            player model to use, e.g. "barney" (team games pick
+//                    teams by model). "Skin" is accepted as an older name.
+//   TopColor         shirt color, 0-255 ("random" picks a new one each time)
+//   BottomColor      pants color, 0-255 ("random" picks a new one each time)
+//                    Model and colors left unset are picked at random: a
+//                    model installed in models/player and a color 0-255.
+//                    Mods whose liblist.gam sets "nomodels" "1" ignore all
+//                    three and keep the game's own model and colors.
 //   Difficulty       EASY, NORMAL, HARD, EXPERT; join several with "+".
 //                    "tsugibot_difficulty" picks bots whose list contains it.
 //

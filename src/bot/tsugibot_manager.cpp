@@ -6,6 +6,7 @@
 #include "nav/nav_all.h"
 #include "bot/tsugibot.h"
 #include "bot/tsugibot_manager.h"
+#include "bot/player_appearance.h"
 
 CTsugiBotManager *g_pTsugiBotManager = nullptr;
 
@@ -123,6 +124,7 @@ void CTsugiBotManager::ServerActivate()
 	TheBotWeapons.Reset();
 
 	TheBotProfiles->Init(cv_bot_profile_db.string);
+	PlayerAppearance_Reset();
 
 	UpdateGameKind();
 
@@ -644,8 +646,8 @@ CTsugiBot *CTsugiBotManager::AddBot(const BotProfile *profile)
 	SET_CLIENT_KEYVALUE(index, infobuffer, (char *)"*bot", (char *)"1");
 	SET_CLIENT_KEYVALUE(index, infobuffer, (char *)"*tsugibot", (char *)"1");
 
-	if (profile->GetSkin()[0])
-		SET_CLIENT_KEYVALUE(index, infobuffer, (char *)"model", (char *)profile->GetSkin());
+	// model and colors from the profile, random where it sets none
+	PlayerAppearance_Apply(index, infobuffer, profile);
 
 	// create the game DLL's player entity, then connect like a real client
 	CALL_GAME_ENTITY(PLID, "player", VARS(pentBot));

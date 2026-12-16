@@ -1,7 +1,7 @@
 // bot_profile.h - bot personalities.
 // Ported from ReGameDLL_CS game_shared/bot/bot_profile.h. Same BotProfile.db
 // format (Default / Template / named entries with "+" inheritance), but
-// weapon preferences are weapon classnames and skins are player model names,
+// weapon preferences are weapon classnames and models are player model names,
 // since those vary from mod to mod.
 
 #pragma once
@@ -18,7 +18,9 @@ public:
 		m_skill = 0.0f;
 		m_teamwork = 0.0f;
 		m_weaponPreferenceCount = 0;
-		m_skin[0] = '\0';
+		m_model[0] = '\0';
+		m_topColor = -1;
+		m_bottomColor = -1;
 		m_difficultyFlags = 0;
 		m_reactionTime = 0.3f;
 		m_attackDelay = 0.0f;
@@ -32,7 +34,9 @@ public:
 	const char *GetWeaponPreference(int i) const { return m_weaponPreference[i]; }
 	int GetWeaponPreferenceCount() const { return m_weaponPreferenceCount; }
 
-	const char *GetSkin() const { return m_skin; }		// player model, "" = keep the default
+	const char *GetModel() const { return m_model; }	// player model, "" = pick one at random
+	int GetTopColor() const    { return m_topColor; }	// 0-255, -1 = pick one at random
+	int GetBottomColor() const { return m_bottomColor; }
 
 	bool IsDifficulty(BotDifficultyType diff) const { return (m_difficultyFlags & (1 << diff)) ? true : false; }
 	float GetReactionTime() const { return m_reactionTime; }
@@ -52,7 +56,9 @@ private:
 	char m_weaponPreference[MAX_WEAPON_PREFS][32];
 	int m_weaponPreferenceCount;
 
-	char m_skin[32];
+	char m_model[32];
+	int m_topColor;
+	int m_bottomColor;
 	unsigned char m_difficultyFlags;	// bits set correspond to difficulty levels this is valid for
 	float m_reactionTime;				// our reaction time in seconds
 	float m_attackDelay;				// time in seconds from when we notice an enemy to when we open fire
