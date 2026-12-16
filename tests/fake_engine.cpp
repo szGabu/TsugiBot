@@ -1277,6 +1277,13 @@ int main(int argc, char **argv)
 
 	Console("tsugibot_about");
 
+	// HARNESS_GAMEKIND=arena|tactical|coop forces a game kind (default: auto)
+	if (getenv("HARNESS_GAMEKIND"))
+	{
+		char cmd[64]; snprintf(cmd, sizeof cmd, "tsugibot_gamekind %s", getenv("HARNESS_GAMEKIND"));
+		Console(cmd);
+	}
+
 	// 1) nav generation: adding a bot with no nav file starts generation
 	Console("tsugibot_add");
 	RunFrames(600.0f, 0.05f);	// generation is time-sliced

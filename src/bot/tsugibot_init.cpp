@@ -31,6 +31,7 @@ cvar_t cv_bot_freeze               = { "tsugibot_freeze", "0", 0, 0.0f, nullptr 
 cvar_t cv_bot_mimic                = { "tsugibot_mimic", "0", 0, 0.0f, nullptr };
 cvar_t cv_bot_mimic_yaw_offset     = { "tsugibot_mimic_yaw_offset", "0", 0, 0.0f, nullptr };
 cvar_t cv_bot_auto_generate        = { "tsugibot_auto_generate", "1", FCVAR_SERVER, 0.0f, nullptr };
+cvar_t cv_bot_gamekind             = { "tsugibot_gamekind", "auto", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_bot_profile_db           = { "tsugibot_profile_db", "addons/tsugibot/BotProfile.db", FCVAR_SERVER, 0.0f, nullptr };
 cvar_t cv_tsugibot_version            = { "tsugibot_version", TSUGIBOT_VERSION, FCVAR_SERVER, 0.0f, nullptr };
 
@@ -40,7 +41,7 @@ static cvar_t *s_botCVars[] =
 	&cv_bot_nav_zdraw, &cv_bot_walk, &cv_bot_difficulty, &cv_bot_debug, &cv_bot_quicksave,
 	&cv_bot_quota, &cv_bot_quota_mode, &cv_bot_prefix, &cv_bot_allow_rogues, &cv_bot_join_after_player,
 	&cv_bot_auto_vacate, &cv_bot_zombie, &cv_bot_join_delay, &cv_bot_freeze,
-	&cv_bot_mimic, &cv_bot_mimic_yaw_offset, &cv_bot_auto_generate, &cv_bot_profile_db, &cv_tsugibot_version,
+	&cv_bot_mimic, &cv_bot_mimic_yaw_offset, &cv_bot_auto_generate, &cv_bot_gamekind, &cv_bot_profile_db, &cv_tsugibot_version,
 };
 
 // the engine's copy of each cvar above

@@ -25,6 +25,7 @@ SRCS = \
 	src/bot/bot.cpp \
 	src/bot/bot_profile.cpp \
 	src/bot/bot_weapons.cpp \
+	src/bot/game_kind.cpp \
 	src/bot/tsugibot.cpp \
 	src/bot/tsugibot_init.cpp \
 	src/bot/tsugibot_event.cpp \

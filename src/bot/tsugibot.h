@@ -13,6 +13,7 @@
 
 #include "bot/bot.h"
 #include "bot/bot_profile.h"
+#include "bot/game_kind.h"
 
 class CTsugiBot;
 

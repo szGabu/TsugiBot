@@ -76,7 +76,7 @@ void IdleState::OnUpdate(CTsugiBot *me)
 	}
 
 	// if we have a sniper rifle, we sometimes like to camp
-	const float sniperCampChance = (me->GetTeam() != 0 && me->GetFriendsRemaining()) ? 25.0f : 10.0f;
+	const float sniperCampChance = ((me->GetTeam() != 0 && me->GetFriendsRemaining()) ? 25.0f : 10.0f) * TheGameKind().sniperCampScale;
 	if (me->IsSniper() && RANDOM_FLOAT(0, 100.0f) < sniperCampChance)
 	{
 		me->SetTask(CTsugiBot::MOVE_TO_SNIPER_SPOT);
@@ -89,7 +89,7 @@ void IdleState::OnUpdate(CTsugiBot *me)
 	// the lower our morale gets, the more we want to sit in a corner and wait for them to come to us
 	if (!me->IsRogue() && me->GetMorale() < CTsugiBot::NEUTRAL)
 	{
-		float campChance = -15.0f * me->GetMorale();
+		float campChance = -15.0f * me->GetMorale() * TheGameKind().lowMoraleCampScale;
 		if (RANDOM_FLOAT(0.0f, 100.0f) < campChance)
 		{
 			me->SetTask(CTsugiBot::HOLD_POSITION);
