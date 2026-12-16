@@ -327,8 +327,10 @@ bool CBot::HasWeaponAmmo(const BotWeaponInfo *info) const
 	if (info->ammo1 < 0)
 		return true;
 
+	// -1 = infinite. Some weapons need more than one round to fire at all
+	// (the gauss primary takes 2): with less they only click.
 	int total = TheBotWeapons.GetTotalAmmo(m_index, info);
-	return total != 0;
+	return total < 0 || total >= Q_max(info->ammoPerShot, 1);
 }
 
 // Return true if active weapon has no ammo at all

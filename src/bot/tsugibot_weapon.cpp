@@ -340,7 +340,7 @@ void CTsugiBot::UpdateChargedFire()
 	}
 
 	// out of ammo: the weapon fires the charge by itself. Underwater it fizzles.
-	if (!HasWeaponAmmo(weapon) || pev->waterlevel == 3)
+	if (TheBotWeapons.GetTotalAmmo(m_index, weapon) == 0 || pev->waterlevel == 3)
 	{
 		StopChargingWeapon();
 		return;

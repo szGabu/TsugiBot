@@ -25,6 +25,7 @@ struct KnownWeapon
 	bool firesUnderwater;
 	BotWeaponCharge charge;	// leave out for weapons without a charged fire
 	BotWeaponAltFire altFire;	// leave out for weapons whose other mode the bots don't use
+	int ammoPerShot;		// leave out for 1
 };
 
 // Half-Life gauss (dlls/gauss.cpp): secondary fire charges. A full charge takes
@@ -32,7 +33,8 @@ struct KnownWeapon
 // the gun zaps its owner for 50 damage. Charging eats one uranium to start and
 // one per 0.1s (multiplayer) until full, about 16 in all. A charged shot knocks
 // the shooter back and can punch through a wall, losing one damage point per
-// unit of wall (200 at full charge).
+// unit of wall (200 at full charge). The primary fire takes 2 uranium a shot
+// and only clicks with 1 left.
 static const BotWeaponCharge s_gaussCharge = { IN_ATTACK2, 1.5f, 4.0f, 8.5f, 16, 200.0f, 64.0f };
 
 // Half-Life glock (dlls/glock.cpp): secondary fire shoots faster (0.2s instead
@@ -61,7 +63,7 @@ static const KnownWeapon s_knownWeapons[] =
 	{ "weapon_shotgun",       WEAPONCLASS_SHOTGUN,    75,   0.0f,  200.0f,  800.0f, true,  false, {}, s_shotgunAltFire },
 	{ "weapon_crossbow",      WEAPONCLASS_SNIPER,     60,   0.0f, 1000.0f, 4000.0f, false, true  },
 	{ "weapon_rpg",           WEAPONCLASS_EXPLOSIVE,  65, 300.0f,  800.0f, 3000.0f, false, false },
-	{ "weapon_gauss",         WEAPONCLASS_AUTOMATIC,  80,   0.0f,  600.0f, 3000.0f, true,  false, s_gaussCharge },
+	{ "weapon_gauss",         WEAPONCLASS_AUTOMATIC,  80,   0.0f,  600.0f, 3000.0f, true,  false, s_gaussCharge, {}, 2 },
 	{ "weapon_egon",          WEAPONCLASS_AUTOMATIC,  85,   0.0f,  300.0f, 1000.0f, true,  false },
 	{ "weapon_hornetgun",     WEAPONCLASS_AUTOMATIC,  50,   0.0f,  400.0f, 1500.0f, true,  true  },
 	{ "weapon_handgrenade",   WEAPONCLASS_GRENADE,     5, 300.0f,  500.0f,  900.0f, false, true  },
@@ -157,11 +159,13 @@ void BotWeaponDatabase::Classify(BotWeaponInfo *info)
 		info->firesUnderwater = known.firesUnderwater;
 		info->charge = known.charge;
 		info->altFire = known.altFire;
+		info->ammoPerShot = known.ammoPerShot > 0 ? known.ammoPerShot : 1;
 		return;
 	}
 
 	// Unknown weapon: guess from the HUD layout every HL mod inherits
 	// (bucket 1 melee, 2 handguns, 3 long guns, 4 heavy, 5 grenades/items).
+	info->ammoPerShot = 1;
 	info->isAutomatic = true;
 	info->firesUnderwater = false;
 	info->minRange = 0.0f;

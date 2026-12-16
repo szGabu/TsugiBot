@@ -918,6 +918,7 @@ static const int AMMO_URANIUM = 3;
 static bool g_gaussMode = false;
 
 // gauss statistics
+static int g_gaussClicks = 0;	// primary fire with 1 cell: only clicks
 static int g_gaussCharged = 0, g_gaussPrimary = 0, g_gaussZaps = 0, g_gaussWasted = 0, g_gaussForced = 0;
 static float g_gaussMinHeld = 1e9f, g_gaussMaxHeld = 0.0f, g_gaussHeldSum = 0.0f;
 
@@ -1150,7 +1151,7 @@ static void SpawnPlayer(int i)
 		ps.activeWeapon = WEAPON_GAUSS;
 		ps.clip = 0;
 		ps.ammo = 0;
-		ps.uranium = 100;
+		ps.uranium = 41;	// odd, so bots end up with a single cell
 		SendUranium(i);
 	}
 
@@ -1421,7 +1422,7 @@ static void GaussThink(int i, unsigned short buttons)
 		// CGauss::PrimaryAttack (a charge in progress is thrown away)
 		if (g_time < ps.nextFire) return;
 		if (ps.gaussInAttack != 0) g_gaussWasted++;
-		if (ps.uranium < 2) { ps.nextAttack = g_time + 0.5f; ps.gaussInAttack = 0; return; }
+		if (ps.uranium < 2) { g_gaussClicks++; ps.nextAttack = g_time + 0.5f; ps.gaussInAttack = 0; return; }
 		ps.uranium -= 2; SendUranium(i);
 		g_gaussPrimary++;
 		GaussStartFire(i, true);
@@ -1787,12 +1788,16 @@ int main(int argc, char **argv)
 	}
 	if (g_gaussMode)
 	{
+		printf("[harness] gauss: empty clicks with one cell=%d\n", g_gaussClicks);
 		printf("[harness] gauss: charged=%d (forced by empty ammo %d) primary=%d overcharged=%d wasted charges=%d held min=%.2f avg=%.2f max=%.2f\n",
 			g_gaussCharged, g_gaussForced, g_gaussPrimary, g_gaussZaps, g_gaussWasted,
 			g_gaussCharged > g_gaussForced ? g_gaussMinHeld : 0.0f, g_gaussCharged ? g_gaussHeldSum / g_gaussCharged : 0.0f, g_gaussMaxHeld);
 
 		// every charged shot the bot let go of (not forced by running dry) must be a full charge
 		bool fullCharges = g_gaussCharged > g_gaussForced && g_gaussMinHeld >= 1.5f;
+		// a click right after the second to last shot is fine (the trigger is
+		// still down for a moment); a bot that keeps clicking isn't
+		pass = pass && g_gaussClicks <= 3;
 		pass = pass && g_gaussCharged > 0 && g_gaussZaps == 0 && g_gaussWasted == 0 && fullCharges;
 	}
 	if (g_altMode)

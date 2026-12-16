@@ -83,6 +83,7 @@ struct BotWeaponInfo
 	bool firesUnderwater;
 	BotWeaponCharge charge;	// charged fire, if the weapon has one
 	BotWeaponAltFire altFire;	// other fire mode, if the bot should use one
+	int ammoPerShot;		// the primary fire won't go off with less ammo than this (gauss: 2)
 };
 
 // Weapon state of one player, as reported to that player's client
