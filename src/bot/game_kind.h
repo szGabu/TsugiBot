@@ -44,6 +44,9 @@ struct GameKindProfile
 	float lowMoraleCampScale;		// scales the chance to hold position when morale is low
 	float sniperCampScale;			// scales the chance to camp with a sniper rifle
 	bool crouchAtHidingSpot;		// crouch when reaching (or near) a hiding spot
+
+	// items
+	bool scavenge;					// collect items and use wall chargers between fights
 };
 
 // Re-evaluate the game kind from tsugibot_gamekind and the game dir.

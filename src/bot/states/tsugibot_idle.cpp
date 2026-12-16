@@ -102,6 +102,10 @@ void IdleState::OnUpdate(CTsugiBot *me)
 		}
 	}
 
+	// fast paced games: pick up weapons, ammo, armor and health lying around
+	if (me->TryToScavenge())
+		return;
+
 	// if we have nothing special to do, go hunting for enemies
 	me->Hunt();
 }
