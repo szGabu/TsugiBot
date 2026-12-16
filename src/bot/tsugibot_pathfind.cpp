@@ -1610,6 +1610,23 @@ void CTsugiBot::BuildTrivialPath(const Vector *goal)
 
 // Compute shortest path to goal position via A* algorithm
 // If 'goalArea' is NULL, path will get as close as it can.
+// Return true if a bot standing in 'area' can reach 'goal' without the nav mesh:
+// close by on the ground, and no higher (or lower) than a jump-crouch.
+static bool IsGoalNearArea(const CNavArea *area, const Vector *goal)
+{
+	if (!area)
+		return false;
+
+	Vector close;
+	area->GetClosestPointOnArea(goal, &close);
+
+	const float maxOffMeshRange = 4.0f * GenerationStepSize;
+	if ((*goal - close).Make2D().IsLengthGreaterThan(maxOffMeshRange))
+		return false;
+
+	return Q_abs(goal->z - close.z) <= JumpCrouchHeight;
+}
+
 bool CTsugiBot::ComputePath(CNavArea *goalArea, const Vector *goal, RouteType route)
 {
 	// Throttle re-pathing
@@ -1653,6 +1670,17 @@ bool CTsugiBot::ComputePath(CNavArea *goalArea, const Vector *goal, RouteType ro
 	CNavArea *closestArea = nullptr;
 	PathCost pathCost(this, route);
 	bool pathToGoalExists = NavAreaBuildPath(startArea, goalArea, goal, pathCost, &closestArea);
+
+	// With no complete path, A* hands back the area closest to the goal. Following that
+	// partial path is only worth it when the goal is a short hop from where it ends (an
+	// item just off the mesh, an enemy on a low crate). When the goal is on a floor the
+	// mesh can't reach from here, the closest area is the one right under it: the bot
+	// would walk there, stall, and give up. Treat that goal as unreachable instead.
+	if (!pathToGoalExists && !IsGoalNearArea(closestArea, &pathEndPosition))
+	{
+		PrintIfWatched("No path to goal - it is unreachable from here\n");
+		return false;
+	}
 
 	CNavArea *effectiveGoalArea = (pathToGoalExists) ? goalArea : closestArea;
 
