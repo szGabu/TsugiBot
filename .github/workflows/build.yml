@@ -1,0 +1,78 @@
+name: Build
+
+# Builds the Linux (.so) and Windows (.dll) plugin binaries, runs the smoke
+# test against the Linux build, and uploads a ready-to-install package.
+on:
+  push:
+    branches: [master, dev]
+  pull_request:
+    branches: [master, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned so a change upstream can't silently change the build.
+  METAMOD_REPO: Bots-United/metamod-p
+  METAMOD_REF: 7ec9b014f8c0a947a724644aebe34eb33706e44b
+  HLSDK_REPO: ValveSoftware/halflife
+  HLSDK_REF: b1b5cf5892918535619b2937bb927e46cb097ba1
+  ZIG_VERSION: 0.17.1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Metamod-P headers
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.METAMOD_REPO }}
+          ref: ${{ env.METAMOD_REF }}
+          path: deps/metamod-p
+
+      - name: Fetch Half-Life SDK
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.HLSDK_REPO }}
+          ref: ${{ env.HLSDK_REF }}
+          path: deps/halflife
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-multilib g++-mingw-w64-i686 binutils-mingw-w64-i686
+          python3 -m pip install "ziglang==${ZIG_VERSION}"
+
+      - name: Build
+        run: |
+          make -j"$(nproc)" all check \
+            LINUX_TOOLCHAIN=zig \
+            METAMOD_DIR=deps/metamod-p/metamod \
+            HLSDK_DIR=deps/halflife
+
+      - name: Smoke test (Linux build)
+        run: |
+          make test \
+            LINUX_TOOLCHAIN=zig \
+            METAMOD_DIR=deps/metamod-p/metamod \
+            HLSDK_DIR=deps/halflife
+
+      - name: Package
+        run: |
+          mkdir -p dist/addons/tsugibot/dlls
+          cp addons/tsugibot/BotProfile.db dist/addons/tsugibot/
+          cp build/tsugibot_mm_i386.so build/tsugibot_mm.dll dist/addons/tsugibot/dlls/
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsugibot-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error

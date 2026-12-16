@@ -65,8 +65,13 @@ INCLUDES = -Isrc -Isrc/common \
 
 # The ported ReGameDLL code needs C++14 (nullptr, range-for, enum bases).
 # The extra -Wno-* flags only silence noise coming from the SDK headers.
+# -fno-delete-null-pointer-checks: STRING() is pStringBase + offset, and an
+# engine may set pStringBase to NULL and hand out absolute pointers. Clang
+# (the zig toolchain) treats NULL + offset as undefined and folds the
+# result to NULL, so every classname read as empty.
 CXXFLAGS = -std=gnu++14 -O2 \
 	-fno-exceptions -fno-rtti -fvisibility=hidden -fno-strict-aliasing \
+	-fno-delete-null-pointer-checks \
 	-Wall -Wno-unknown-pragmas -Wno-attributes -Wno-write-strings \
 	-Wno-endif-labels -Wno-switch
 
