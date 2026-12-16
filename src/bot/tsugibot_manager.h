@@ -157,6 +157,7 @@ private:
 	float m_flNextCVarCheck;
 	float m_lastSeenEnemyTimestamp;
 	float m_serverActiveTimestamp;
+	float m_restartMapTimestamp;								// when to restart the map after building the nav mesh, 0 = never
 	float m_lastFrameTime;										// gpGlobals->time of the previous StartFrame
 
 	// per player bookkeeping to synthesize events

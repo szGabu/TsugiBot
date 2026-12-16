@@ -384,6 +384,7 @@ static void E_GetAimVector(edict_t *, float, float *rgflReturn) { memset(rgflRet
 
 static void ExecuteCommandString(const std::string &line);
 
+static int g_changelevels = 0;
 static void E_ServerCommand(const char *str) { g_cmdQueue.push_back(str); }
 static void E_ServerExecute()
 {
@@ -869,6 +870,14 @@ static void ExecuteCommandString(const std::string &raw)
 		for (int i = 1; i <= MAX_PLAYERS; i++)
 			if (g_player[i].inUse && g_player[i].userid == uid)
 				Game_ClientDisconnect(&g_edicts[i]);
+		return;
+	}
+
+	if (g_argv[0] == "changelevel")
+	{
+		// a real engine reloads the level; here we just note it (bots carry on)
+		g_changelevels++;
+		printf("[harness] changelevel %s\n", g_argv.size() > 1 ? g_argv[1].c_str() : "");
 		return;
 	}
 
@@ -1440,6 +1449,10 @@ int main(int argc, char **argv)
 	bool navOk = stat((g_gameDir + "/maps/harness_box.nav").c_str(), &st) == 0;
 	printf("[harness] nav file: %s (%ld bytes)\n", navOk ? "written" : "MISSING", navOk ? (long)st.st_size : 0L);
 	if (!navOk) return 2;
+
+	// like CS, the map restarts once the new mesh is ready
+	printf("[harness] map restarts after generation: %d\n", g_changelevels);
+	if (g_changelevels != 1) return 3;
 
 	if (!strcmp(mode, "nav"))
 		return 0;

@@ -62,6 +62,7 @@ CTsugiBotManager::CTsugiBotManager()
 	m_lastFrameTime = 0.0f;
 	m_lastSeenEnemyTimestamp = -9999.9f;
 	m_serverActiveTimestamp = 0.0f;
+	m_restartMapTimestamp = 0.0f;
 
 	InitBotTrig();
 
@@ -117,6 +118,7 @@ void CTsugiBotManager::ServerActivate()
 	m_editCmd = EDIT_NONE;
 	m_lastSeenEnemyTimestamp = -9999.9f;
 	m_serverActiveTimestamp = gpGlobals->time;
+	m_restartMapTimestamp = 0.0f;
 	m_lastFrameTime = gpGlobals->time;
 	m_flNextCVarCheck = 0.0f;
 
@@ -247,7 +249,16 @@ void CTsugiBotManager::AnalysisCompleted()
 	m_isAnalysisRequested = false;
 
 	// Reload the navigation map from the file, so it is exactly what the next map load will see
-	LoadNavigationMap();
+	if (LoadNavigationMap())
+	{
+		// like CS, restart the map in 3 seconds so everything starts fresh with the new mesh
+		// (CS uses sv_restart; HL has no round restart, so change to the same level)
+		const float restartDelay = 3.0f;
+		m_restartMapTimestamp = gpGlobals->time + restartDelay;
+
+		HintMessageToAllPlayers("Navigation mesh ready. Restarting the map in 3 seconds...");
+		CONSOLE_ECHO("[TSUGIBOT] Restarting '%s' in %.0f seconds to use the new navigation mesh.\n", STRING(gpGlobals->mapname), restartDelay);
+	}
 
 	for (int i = 1; i <= 32; i++)
 	{
@@ -517,6 +528,14 @@ void CTsugiBotManager::StartFrame()
 	if (m_generator.IsActive())
 	{
 		m_generator.Update();
+		return;
+	}
+
+	// restart the map after building a nav mesh (see AnalysisCompleted)
+	if (m_restartMapTimestamp > 0.0f && gpGlobals->time >= m_restartMapTimestamp)
+	{
+		m_restartMapTimestamp = 0.0f;
+		SERVER_COMMAND(SharedVarArgs("changelevel %s\n", STRING(gpGlobals->mapname)));
 		return;
 	}
 
