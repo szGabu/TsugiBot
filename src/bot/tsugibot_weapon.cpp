@@ -55,7 +55,7 @@ void CTsugiBot::FireWeaponAtEnemy()
 
 				// don't fire if a teammate is blocking our line of fire: with friendly
 				// fire we'd hurt him, without it we'd waste the shot
-				if (GetTeam() != 0 && IsFriendInLineOfFire())
+				if (IsFriendInLineOfFire())
 					doAttack = false;
 
 				// never fire a splash damage weapon at point blank range
@@ -208,7 +208,7 @@ bool CTsugiBot::ShouldUseAltFire(const BotWeaponInfo *weapon, float rangeToEnemy
 		if (alt.minRange > 0.0f)
 		{
 			const Vector src = GetEyePosition();
-			Vector arc = m_enemy->v.origin - src;
+			Vector arc = CombatantCenter(m_enemy) - src;
 			arc.z += GetProjectileDrop(weapon, rangeToEnemy);
 
 			TraceResult result;
@@ -363,7 +363,7 @@ void CTsugiBot::UpdateChargedFire()
 
 	// fully charged: keep holding until there's someone to shoot
 	edict_t *pEnemy = GetEnemy();
-	if (!pEnemy || !IsPlayerAlive(pEnemy))
+	if (!pEnemy || !IsCombatantAlive(pEnemy))
 		return;
 
 	Vector target;
@@ -378,17 +378,17 @@ void CTsugiBot::UpdateChargedFire()
 		if (charge.maxWallThickness <= 0.0f || GetTimeSinceLastSawEnemy() > wallShotMemory)
 			return;
 
-		if (!CanShootThroughWall(pEnemy->v.origin, charge.maxWallThickness))
+		if (!CanShootThroughWall(CombatantCenter(pEnemy), charge.maxWallThickness))
 			return;
 
 		m_isChargeWallShot = true;
-		target = pEnemy->v.origin;
+		target = CombatantCenter(pEnemy);
 	}
 
 	if (!IsAimOnTarget(target, HalfHumanWidth))
 		return;
 
-	if (GetTeam() != 0 && IsFriendInLineOfFire())
+	if (IsFriendInLineOfFire())
 		return;
 
 	ReleaseChargedWeapon();
@@ -939,10 +939,6 @@ void CTsugiBot::ReloadCheck()
 // TODO: Check more rays for safety.
 bool CTsugiBot::IsFriendInLineOfFire()
 {
-	// in free for all there are no friends
-	if (GetTeam() == 0)
-		return false;
-
 	UTIL_MakeVectors(pev->punchangle + pev->v_angle);
 
 	// compute the unit vector along our view
@@ -952,6 +948,37 @@ bool CTsugiBot::IsFriendInLineOfFire()
 	// trace the bullet's path
 	TraceResult result;
 	UTIL_TraceLine(GetEyePosition(), target + 10000.0f * aimDir, dont_ignore_monsters, ignore_glass, edict(), &result);
+
+	// don't shoot the scientist standing in front of the alien, nor the one
+	// just behind it: misses and spread fly on past the target
+	if (result.pHit && IsMonsterEdict(result.pHit) && Monster_GetDisposition(result.pHit, edict(), false) == MONSTER_FRIENDLY)
+		return true;
+
+	for (int i = 0; i < Monsters_Count(); i++)
+	{
+		edict_t *pMonster = Monsters_Get(i);
+		Vector toMonster = BodyCenter(pMonster) - target;
+		float along = DotProduct(toMonster, aimDir);
+		if (along <= 0.0f)
+			continue;
+
+		// closer than the first wall along our aim
+		if (along > (result.vecEndPos - target).Length() + 64.0f && !IsMonsterEdict(result.pHit))
+			continue;
+
+		float offLine = (toMonster - aimDir * along).Length();
+		Vector size = pMonster->v.absmax - pMonster->v.absmin;
+		float clearance = 0.25f * (size.x + size.y) + 8.0f + 0.05f * along;
+		if (offLine > clearance)
+			continue;
+
+		if (Monster_GetDisposition(pMonster, edict(), false) == MONSTER_FRIENDLY)
+			return true;
+	}
+
+	// in free for all there are no friends
+	if (GetTeam() == 0)
+		return false;
 
 	if (result.pHit && (result.pHit->v.flags & FL_CLIENT) && IsPlayerAlive(result.pHit))
 	{

@@ -69,6 +69,10 @@ jobs:
           mkdir -p dist/addons/tsugibot/dlls
           cp addons/tsugibot/BotProfile.db dist/addons/tsugibot/
           cp build/tsugibot_mm_i386.so build/tsugibot_mm.dll dist/addons/tsugibot/dlls/
+          # the same binaries under AMX Mod X's module names (load one way, not both)
+          mkdir -p dist/addons/amxmodx/modules
+          cp build/tsugibot_mm_i386.so dist/addons/amxmodx/modules/tsugibot_amxx_i386.so
+          cp build/tsugibot_mm.dll dist/addons/amxmodx/modules/tsugibot_amxx.dll
 
       - name: Upload binaries
         uses: actions/upload-artifact@v4

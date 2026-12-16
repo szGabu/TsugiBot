@@ -6,6 +6,7 @@
 #include "nav/nav_all.h"
 #include "bot/tsugibot.h"
 #include "bot/tsugibot_manager.h"
+#include "bot/monster_awareness.h"
 
 void CTsugiBot::OnEvent(GameEventType event, edict_t *pEntity, edict_t *pOther)
 {
@@ -26,7 +27,7 @@ void CTsugiBot::OnEvent(GameEventType event, edict_t *pEntity, edict_t *pOther)
 				edict_t *pKiller = pOther;
 
 				// check that attacker is an enemy (for friendly fire, etc)
-				if (pKiller && (pKiller->v.flags & (FL_CLIENT | FL_FAKECLIENT)) && BotRelationship(pKiller) == BOT_ENEMY && IsPlayerAlive(pKiller))
+				if (pKiller && IsEnemy(pKiller))
 				{
 					// check if we saw our friend die - dont check FOV - assume we're aware of our surroundings in combat
 					// snipers stay put
@@ -114,9 +115,14 @@ void CTsugiBot::OnEvent(GameEventType event, edict_t *pEntity, edict_t *pOther)
 		break;
 	}
 
-	// only players make noises we care about (doors and breakables have no owner)
+	// only players and monsters make noises we care about (doors and breakables have no owner)
 	if (!pPlayer)
-		return;
+	{
+		if (!IsMonsterAlive(pEntity))
+			return;
+
+		pPlayer = pEntity;
+	}
 
 	// don't pay attention to noise that friends make
 	if (!IsEnemy(pPlayer))
@@ -235,6 +241,18 @@ bool IsGameEventAudible(GameEventType event, edict_t *pEntity, edict_t *pOther, 
 		*isHostile = true;
 		return true;
 	}
+	case EVENT_MONSTER_FIRED:
+		*range = NormalRange;
+		*priority = PRIORITY_HIGH;
+		*isHostile = true;
+		return true;
+
+	case EVENT_MONSTER_NOISE:
+		*range = 1100.0f;
+		*priority = PRIORITY_MEDIUM;
+		*isHostile = true;
+		return true;
+
 	case EVENT_HE_GRENADE_EXPLODED:
 		*range = 99999.0f;
 		*priority = PRIORITY_HIGH;
@@ -302,5 +320,7 @@ const char *GameEventName[NUM_GAME_EVENTS + 1] =
 	"EVENT_BREAK_CONCRETE",
 	"EVENT_PLAYER_SPAWNED",
 	"EVENT_WEAPON_ZOOMED",
+	"EVENT_MONSTER_FIRED",
+	"EVENT_MONSTER_NOISE",
 	nullptr,
 };

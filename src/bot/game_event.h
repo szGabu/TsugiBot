@@ -27,6 +27,8 @@ enum GameEventType
 	EVENT_BREAK_CONCRETE,
 	EVENT_PLAYER_SPAWNED,				// a player spawned (1 = player)
 	EVENT_WEAPON_ZOOMED,
+	EVENT_MONSTER_FIRED,				// a monster attacked: gunfire, spit, ... (1 = monster)
+	EVENT_MONSTER_NOISE,				// a monster made some other noise (1 = monster)
 
 	NUM_GAME_EVENTS,
 };

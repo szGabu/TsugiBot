@@ -50,7 +50,33 @@ void CTsugiBot::Upkeep()
 		{
 			float feetOffset = pev->origin.z - GetFeetZ();
 
-			if (IsEnemyVisible())
+			if (IsEnemyVisible() && IsMonsterEdict(m_enemy))
+			{
+				// monsters move by stepping their origin, so their velocity
+				// is usually zero: lead with it only when there is one
+				Vector center = BodyCenter(m_enemy);
+				if (GetProfile()->GetSkill() > 0.5f)
+				{
+					const float k = 3.0f;
+					m_aimSpot = (m_enemy->v.velocity - pev->velocity) * g_flBotCommandInterval * k + center;
+				}
+				else
+					m_aimSpot = center;
+
+				// splash weapons go for the feet, lobbed over the distance
+				const float lift = GetProjectileLift(GetActiveWeapon(), (center - pev->origin).Length());
+				if (lift > 0.0f)
+					m_aimSpot.z = m_enemy->v.absmin.z + lift;
+				else if (!IsEnemyPartVisible(CHEST))
+				{
+					// only the top or the bottom shows
+					if (IsEnemyPartVisible(HEAD))
+						m_aimSpot.z = m_enemy->v.absmax.z - Q_min(8.0f, (m_enemy->v.absmax.z - m_enemy->v.absmin.z) * 0.25f);
+					else if (IsEnemyPartVisible(FEET))
+						m_aimSpot.z = m_enemy->v.absmin.z + Q_min(8.0f, (m_enemy->v.absmax.z - m_enemy->v.absmin.z) * 0.25f);
+				}
+			}
+			else if (IsEnemyVisible())
 			{
 				if (GetProfile()->GetSkill() > 0.5f)
 				{
@@ -116,7 +142,7 @@ void CTsugiBot::Upkeep()
 			else if (m_isChargeWallShot)
 			{
 				// our charge goes through the wall they're hiding behind
-				m_aimSpot = m_enemy->v.origin;
+				m_aimSpot = CombatantCenter(m_enemy);
 			}
 			else
 			{
@@ -390,7 +416,7 @@ void CTsugiBot::Update()
 			{
 				m_isEnemyVisible = true;
 				m_lastSawEnemyTimestamp = gpGlobals->time;
-				m_lastEnemyPosition = m_enemy->v.origin;
+				m_lastEnemyPosition = CombatantCenter(m_enemy);
 			}
 			else
 			{
@@ -398,7 +424,7 @@ void CTsugiBot::Update()
 			}
 
 			// check if enemy died
-			if (IsPlayerAlive(m_enemy))
+			if (IsCombatantAlive(m_enemy))
 			{
 				m_enemyDeathTimestamp = 0.0f;
 				m_isLastEnemyDead = false;
