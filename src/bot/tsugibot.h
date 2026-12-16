@@ -310,6 +310,7 @@ public:
 
 	void Attack(edict_t *victim);
 	void FireWeaponAtEnemy();							// fire our active weapon towards our current enemy
+	bool IsChargingWeapon() const { return m_chargeStartTime > 0.0f; }	// are we holding a weapon's charge button
 	void StopAttacking();
 	bool IsAttacking() const;							// returns true if bot is currently engaging a target
 
@@ -791,6 +792,19 @@ private:
 
 	void ReloadCheck();						// reload our weapon if we must
 	float m_fireWeaponTimestamp;
+
+	// charged fire (see BotWeaponCharge)
+	bool ShouldChargeWeapon(const BotWeaponInfo *weapon, float rangeToEnemy) const;	// charge this shot instead of a quick one
+	void StartChargingWeapon(const BotWeaponInfo *weapon);
+	void ReleaseChargedWeapon();				// let go of the charge button: the weapon fires
+	void StopChargingWeapon();					// forget the charge (the game already dropped or fired it)
+	void UpdateChargedFire();					// hold, aim and release a charge, invoked every Upkeep
+	bool CanShootThroughWall(const Vector &target, float maxThickness);
+	bool IsAimOnTarget(const Vector &spot, float halfSize) const;	// is our view (yaw) on the given spot
+
+	float m_chargeStartTime;				// when we started holding the charge button, 0 = not charging
+	int m_chargeWeaponId;					// the weapon we are charging
+	bool m_isChargeWallShot;				// we're about to fire our charge at an enemy behind a wall
 
 	bool m_isEnemySniperVisible;			// do we see an enemy sniper right now
 	CountdownTimer m_sawEnemySniperTimer;	// tracking time since saw enemy sniper

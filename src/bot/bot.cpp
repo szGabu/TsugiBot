@@ -27,6 +27,9 @@ CBot::CBot()
 	m_strafeSpeed = 0.0f;
 	m_verticalSpeed = 0.0f;
 	m_buttonFlags = 0;
+	m_heldButtons = 0;
+	m_blockedButtons = 0;
+	m_blockedButtonsUntil = 0.0f;
 	m_jumpTimestamp = 0.0f;
 	m_postureStackIndex = 0;
 	m_reloadTimestamp = 0.0f;
@@ -61,6 +64,9 @@ void CBot::Spawn()
 
 	// Command interface variable initialization
 	ResetCommand();
+	m_heldButtons = 0;
+	m_blockedButtons = 0;
+	m_blockedButtonsUntil = 0.0f;
 
 	// Allow derived classes to setup at spawn time
 	SpawnBot();
@@ -254,6 +260,12 @@ void CBot::SecondaryAttack()
 	m_buttonFlags |= IN_ATTACK2;
 }
 
+void CBot::BlockButtons(unsigned short buttons, float duration)
+{
+	m_blockedButtons = buttons;
+	m_blockedButtonsUntil = gpGlobals->time + duration;
+}
+
 void CBot::Reload()
 {
 	m_buttonFlags |= IN_RELOAD;
@@ -365,7 +377,14 @@ void CBot::ExecuteCommand()
 	// msec for this tick, chosen by UpdateFrameTiming()
 	const unsigned char adjustedMSec = m_msecVal;
 
+	// a held button must never keep a dead bot from respawning
 	unsigned short buttons = m_buttonFlags;
+	if (IsAlive())
+		buttons |= m_heldButtons;
+
+	if (gpGlobals->time < m_blockedButtonsUntil)
+		buttons &= ~m_blockedButtons;
+
 	if (IsCrouching())
 		buttons |= IN_DUCK;
 

@@ -29,6 +29,22 @@ enum WeaponClassType
 	NUM_WEAPON_CLASSES
 };
 
+// How a weapon that charges up is fired: hold a button to charge, let go to
+// fire. All times are seconds since the button went down.
+struct BotWeaponCharge
+{
+	int button;					// button that charges (IN_ATTACK2), 0 = no charged fire
+	float fullChargeTime;		// time to a full charge in multiplayer
+	float fullChargeTimeSP;		// same in single player, 0 = same as multiplayer
+	float maxHoldTime;			// never hold longer than this (the weapon hurts its owner past it)
+	int minAmmo;				// ammo a full charge uses; with less, tap the primary fire
+	float minRange;				// closer than this, tap the primary fire instead
+	float maxWallThickness;		// a charged shot goes through walls up to this thick, 0 = never
+
+	bool IsValid() const { return button != 0 && fullChargeTime > 0.0f; }
+	float GetFullChargeTime() const;	// for the current game mode
+};
+
 struct BotWeaponInfo
 {
 	bool valid;
@@ -49,6 +65,7 @@ struct BotWeaponInfo
 	int priority;			// higher = preferred
 	bool isAutomatic;		// hold the trigger
 	bool firesUnderwater;
+	BotWeaponCharge charge;	// charged fire, if the weapon has one
 };
 
 // Weapon state of one player, as reported to that player's client

@@ -111,6 +111,14 @@ public:
 	virtual void SecondaryAttack();
 	virtual void Reload();
 
+	// Keep buttons down across commands until told otherwise (charging a
+	// weapon). Unlike the other buttons, ResetCommand() doesn't release them.
+	void HoldButtons(unsigned short buttons) { m_heldButtons = buttons; }
+	unsigned short GetHeldButtons() const { return m_heldButtons; }
+
+	// Keep buttons up for a while, whatever else asks for them
+	void BlockButtons(unsigned short buttons, float duration);
+
 	virtual void OnEvent(GameEventType event, edict_t *pEntity = nullptr, edict_t *pOther = nullptr) {}
 
 	virtual bool IsVisible(const Vector *pos, bool testFOV = false) const = 0;
@@ -221,6 +229,9 @@ private:
 
 	// bitfield of movement buttons
 	unsigned short m_buttonFlags;
+	unsigned short m_heldButtons;		// see HoldButtons()
+	unsigned short m_blockedButtons;	// see BlockButtons()
+	float m_blockedButtonsUntil;
 	float m_jumpTimestamp;
 
 	struct PostureContext
