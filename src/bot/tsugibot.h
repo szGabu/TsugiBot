@@ -219,11 +219,11 @@ public:
 	virtual void OnExit(CTsugiBot *me);
 	virtual const char *GetName() const { return "Scavenge"; }
 
-	edict_t *FindTarget(CTsugiBot *me, float minScore);		// most worthwhile thing to collect nearby, or nullptr
+	edict_t *FindTarget(CTsugiBot *me, float minScore, bool visibleOnly = false);	// most worthwhile thing to collect, things in sight first, or nullptr
 
 private:
 	float GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger);
-	bool SelectTarget(CTsugiBot *me);
+	bool SelectTarget(CTsugiBot *me, edict_t *pTarget = nullptr);	// pick (or take) a target and head for it
 	void GiveUpTarget(CTsugiBot *me);
 	bool IsIgnored(const edict_t *pEntity) const;
 	void Ignore(const edict_t *pEntity);
@@ -233,6 +233,7 @@ private:
 	Vector m_targetPos;					// item origin, or charger center
 	Vector m_goalPos;					// where we walk to
 	CountdownTimer m_targetTimer;		// give up on the target when this runs out
+	CountdownTimer m_recheckTimer;		// when to look for a visible item again
 	int m_collected;
 
 	bool m_isCharging;

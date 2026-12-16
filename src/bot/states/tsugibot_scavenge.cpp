@@ -11,6 +11,8 @@
 #include "bot/tsugibot_manager.h"
 
 const float scavengeRange = 2000.0f;		// how far we look for items
+const float scavengeVisibleRange = 1200.0f;	// items we can see this close come before anything out of sight
+const float scavengeRecheckInterval = 1.0f;	// how often we look for a visible item while heading to one out of sight
 const float scavengeMinScore = 10.0f;		// below this (after distance falloff) an item isn't worth the trip
 const float scavengeIgnoreTime = 30.0f;		// how long a target we failed to collect is skipped
 const float scavengeMaxDuration = 60.0f;	// give up scavenging after this long
@@ -293,11 +295,31 @@ void ScavengeState::Ignore(const edict_t *pEntity)
 	m_ignored[slot].until = gpGlobals->time + scavengeIgnoreTime;
 }
 
-// Find the most worthwhile thing to collect, or nullptr
-edict_t *ScavengeState::FindTarget(CTsugiBot *me, float minScore)
+// Can we see this item (or charger) from where we stand?
+static bool IsTargetVisible(const CTsugiBot *me, edict_t *pEntity)
 {
-	edict_t *best = nullptr;
-	float bestScore = minScore;
+	// items lie on the floor: aim a little above their origin.
+	// Chargers are brushes in a wall: the trace ends on the charger itself.
+	Vector pos = UTIL_ComputeOrigin(pEntity);
+	if (pEntity->v.solid != SOLID_BSP)
+		pos.z += 8.0f;
+
+	TraceResult result;
+	UTIL_TraceLine(me->GetEyePosition(), pos, ignore_monsters, ignore_glass, me->edict(), &result);
+
+	return result.flFraction == 1.0f || result.pHit == pEntity;
+}
+
+// Find the most worthwhile thing to collect, or nullptr.
+// Things we can see nearby come first; only when there are none do we go after
+// one out of sight (we know where it is, we just have to go and look).
+// If 'visibleOnly' is set, out of sight things are never returned.
+edict_t *ScavengeState::FindTarget(CTsugiBot *me, float minScore, bool visibleOnly)
+{
+	edict_t *bestVisible = nullptr;
+	float bestVisibleScore = minScore;
+	edict_t *bestHidden = nullptr;
+	float bestHiddenScore = minScore;
 
 	edict_t *pEntity = nullptr;
 	while (!FNullEnt(pEntity = FIND_ENTITY_IN_SPHERE(pEntity, me->pev->origin, scavengeRange)))
@@ -317,14 +339,22 @@ edict_t *ScavengeState::FindTarget(CTsugiBot *me, float minScore)
 		if (!Q_strcmp(STRING(pEntity->v.classname), "item_battery"))
 			score += batteryPriority;
 
-		if (score > bestScore)
+		if (range < scavengeVisibleRange && IsTargetVisible(me, pEntity))
 		{
-			bestScore = score;
-			best = pEntity;
+			if (score > bestVisibleScore)
+			{
+				bestVisibleScore = score;
+				bestVisible = pEntity;
+			}
+		}
+		else if (!visibleOnly && score > bestHiddenScore)
+		{
+			bestHiddenScore = score;
+			bestHidden = pEntity;
 		}
 	}
 
-	return best;
+	return bestVisible ? bestVisible : bestHidden;
 }
 
 // Distance from our origin to the entity's bounding box (what the engine's use search measures)
@@ -337,14 +367,18 @@ static float RangeToBounds(const CTsugiBot *me, const edict_t *pEntity)
 	return (closest - me->pev->origin).Length();
 }
 
-bool ScavengeState::SelectTarget(CTsugiBot *me)
+bool ScavengeState::SelectTarget(CTsugiBot *me, edict_t *pTarget)
 {
 	me->DestroyPath();
 	m_target = nullptr;
 
-	edict_t *pTarget = FindTarget(me, scavengeMinScore);
+	if (!pTarget)
+		pTarget = FindTarget(me, scavengeMinScore);
+
 	if (!pTarget)
 		return false;
+
+	m_recheckTimer.Start(scavengeRecheckInterval);
 
 	bool isCharger;
 	GetValue(me, pTarget, &isCharger);
@@ -431,6 +465,23 @@ void ScavengeState::OnUpdate(CTsugiBot *me)
 	{
 		GiveUpTarget(me);
 		return;
+	}
+
+	// heading for something out of sight: switch to anything worthwhile we see on the way
+	if (m_recheckTimer.IsElapsed() && !m_isCharging)
+	{
+		m_recheckTimer.Start(scavengeRecheckInterval);
+
+		if (!IsTargetVisible(me, m_target))
+		{
+			edict_t *pSeen = FindTarget(me, scavengeMinScore, true);
+			if (pSeen && pSeen != m_target)
+			{
+				me->PrintIfWatched("Spotted %s, going for it instead\n", STRING(pSeen->v.classname));
+				SelectTarget(me, pSeen);
+				return;
+			}
+		}
 	}
 
 	if (m_isCharger)
