@@ -219,7 +219,7 @@ public:
 	virtual void OnExit(CTsugiBot *me);
 	virtual const char *GetName() const { return "Scavenge"; }
 
-	edict_t *FindTarget(CTsugiBot *me, float minScore);		// most worthwhile thing to collect nearby, or nullptr
+	edict_t *FindTarget(CTsugiBot *me, float minScore);		// most worthwhile thing in sight to collect, or nullptr
 
 private:
 	float GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger);
