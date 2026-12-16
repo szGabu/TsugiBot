@@ -338,7 +338,8 @@ bool CTsugiBot::UpdateLadderMovement()
 		const float walkRange = 50.0f;
 		if (d.IsLengthLessThan(walkRange))
 		{
-			Walk();
+			// ladders need the accuracy in every game kind
+			CBot::Walk();
 			StandUp();
 		}
 
@@ -395,7 +396,7 @@ bool CTsugiBot::UpdateLadderMovement()
 			{
 				const float walkRange = 150.0f;
 				if (!IsCrouching() && d.IsLengthLessThan(walkRange))
-					Walk();
+					CBot::Walk();	// ladders need the accuracy in every game kind
 			}
 
 			// TODO: Check that we are on the ladder we think we are
@@ -1309,7 +1310,8 @@ CTsugiBot::PathResult CTsugiBot::UpdatePathMovement(bool allowSpeedChange)
 		if (d.IsLengthLessThan(walkRange))
 		{
 			// don't walk if crouching - too slow
-			if (allowSpeedChange && !IsCrouching())
+			// (fast paced games only slow down right at the goal, and Walk() keeps them running)
+			if (allowSpeedChange && !IsCrouching() && d.IsLengthLessThan(TheGameKind().pathEndWalkRange))
 				Walk();
 
 			// note if we are near the end of the path

@@ -157,6 +157,7 @@ private:
 	float m_flNextCVarCheck;
 	float m_lastSeenEnemyTimestamp;
 	float m_serverActiveTimestamp;
+	float m_lastFrameTime;										// gpGlobals->time of the previous StartFrame
 
 	// per player bookkeeping to synthesize events
 	struct PlayerTrack

@@ -931,6 +931,120 @@ static void SendWeaponList(int i)
 
 static std::vector<Vector> g_spawns;
 
+// ---------------------------------------------------------------------------
+// items and wall chargers ("items" mode)
+// ---------------------------------------------------------------------------
+static bool g_itemsMode = false;
+
+struct WorldItem
+{
+	edict_t *e;
+	float respawnTime;
+	int juice;				// chargers only
+	float nextCharge;
+	int picks;
+};
+static std::vector<WorldItem> g_items;
+static std::vector<std::string> g_pickLog;
+
+static edict_t *SpawnItem(const char *classname, const Vector &origin)
+{
+	edict_t *e = E_CreateEntity();
+	e->v.classname = E_AllocString(classname);
+	e->v.solid = SOLID_TRIGGER;
+	e->v.movetype = MOVETYPE_TOSS;
+	e->v.mins = Vector(-16, -16, 0);
+	e->v.maxs = Vector(16, 16, 16);
+	E_SetOrigin(e, origin);
+	g_items.push_back({ e, 0.0f, 0, 0.0f, 0 });
+	return e;
+}
+
+// a brush charger on a wall; the real engine has no origin for brushes, but the
+// fake FindEntityInSphere measures from the origin, so keep it at the center
+static edict_t *SpawnCharger(const char *classname, const Vector &mins, const Vector &maxs, int juice)
+{
+	edict_t *e = E_CreateEntity();
+	e->v.classname = E_AllocString(classname);
+	e->v.solid = SOLID_BSP;
+	e->v.movetype = MOVETYPE_PUSH;
+	e->v.origin = (mins + maxs) * 0.5f;
+	e->v.absmin = mins;
+	e->v.absmax = maxs;
+	e->v.frame = 0;
+	g_items.push_back({ e, 0.0f, juice, 0.0f, 0 });
+	return e;
+}
+
+static void UpdateItems(int i, edict_t *player, unsigned short buttons)
+{
+	for (auto &it : g_items)
+	{
+		edict_t *e = it.e;
+		const char *cls = STRING(e->v.classname);
+
+		if (e->v.solid == SOLID_BSP)
+		{
+			if (!(buttons & IN_USE) || it.juice <= 0 || g_time < it.nextCharge)
+				continue;
+
+			// within use range of the bounds, and looking at it
+			Vector closest;
+			for (int k = 0; k < 3; k++) closest[k] = std::max(e->v.absmin[k], std::min(player->v.origin[k], e->v.absmax[k]));
+			if ((closest - player->v.origin).Length() > 64.0f)
+				continue;
+			E_MakeVectors(player->v.v_angle);
+			Vector los = e->v.origin - (player->v.origin + player->v.view_ofs);
+			if (DotProduct(los.Normalize(), g_globals.v_forward) < 0.7f)
+				continue;
+
+			bool suit = !strcmp(cls, "func_recharge");
+			float &stat = suit ? player->v.armorvalue : player->v.health;
+			if (stat >= 100.0f)
+				continue;
+
+			stat += 1.0f;
+			it.juice--;
+			it.nextCharge = g_time + 0.1f;
+			if (it.picks++ == 0) { printf("[harness] %s used %s\n", STRING(player->v.netname), cls); g_pickLog.push_back(cls); }
+			if (it.juice <= 0) e->v.frame = 1;
+			continue;
+		}
+
+		if (e->v.effects & EF_NODRAW)
+		{
+			if (g_time >= it.respawnTime) { e->v.effects &= ~EF_NODRAW; e->v.solid = SOLID_TRIGGER; }
+			continue;
+		}
+
+		if (std::fabs(e->v.origin.x - player->v.origin.x) > 32.0f || std::fabs(e->v.origin.y - player->v.origin.y) > 32.0f)
+			continue;
+
+		bool taken = false;
+		if (!strcmp(cls, "item_battery") && player->v.armorvalue < 100.0f) { player->v.armorvalue = std::min(100.0f, player->v.armorvalue + 15.0f); taken = true; }
+		else if (!strcmp(cls, "item_healthkit") && player->v.health < 100.0f) { player->v.health = std::min(100.0f, player->v.health + 25.0f); taken = true; }
+		else if (!strcmp(cls, "ammo_9mmclip") && g_player[i].ammo < 250) { g_player[i].ammo = std::min(250, g_player[i].ammo + 50); SendAmmo(i); taken = true; }
+		else if (!strcmp(cls, "weapon_9mmAR") && !(player->v.weapons & (1 << WEAPON_MP5)))
+		{
+			player->v.weapons |= (1 << WEAPON_MP5);
+			g_player[i].ammo = std::max(g_player[i].ammo, 150);
+			g_player[i].clip = 50;
+			SendAmmo(i);
+			taken = true;
+		}
+
+		if (taken)
+		{
+			e->v.effects |= EF_NODRAW;
+			e->v.solid = SOLID_NOT;
+			it.respawnTime = g_time + 20.0f;
+			it.picks++;
+			printf("[harness] t=%.1f %s picked %s (hp=%.0f armor=%.0f)\n", g_time, STRING(player->v.netname), cls, player->v.health, player->v.armorvalue);
+			g_pickLog.push_back(cls);
+		}
+	}
+}
+
 static void SpawnPlayer(int i)
 {
 	edict_t *e = &g_edicts[i];
@@ -960,6 +1074,19 @@ static void SpawnPlayer(int i)
 	ps.activeWeapon = WEAPON_MP5;
 	ps.clip = 50;
 	ps.ammo = 150;
+
+	if (g_itemsMode)
+	{
+		// hurt, no armor, only a crowbar, wearing the HEV suit (needed by chargers)
+		e->v.health = 40;
+		e->v.armorvalue = 0;
+		e->v.weapons = (1 << WEAPON_CROWBAR) | (1u << 31);
+		ps.activeWeapon = WEAPON_CROWBAR;
+		ps.clip = 0;
+		ps.ammo = 0;
+		SendCurWeapon(i);
+		SendAmmo(i);
+	}
 	ps.lastPos = spot;
 
 	SendCurWeapon(i);
@@ -1137,6 +1264,8 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 
 	if (buttons & IN_ATTACK)
 		FireWeapon(i);
+
+	UpdateItems(i, e, buttons);
 }
 
 // ---------------------------------------------------------------------------
@@ -1277,6 +1406,13 @@ int main(int argc, char **argv)
 
 	Console("tsugibot_about");
 
+	// HARNESS_GAMEKIND=arena|tactical|coop forces a game kind (default: auto)
+	if (getenv("HARNESS_GAMEKIND"))
+	{
+		char cmd[64]; snprintf(cmd, sizeof cmd, "tsugibot_gamekind %s", getenv("HARNESS_GAMEKIND"));
+		Console(cmd);
+	}
+
 	// 1) nav generation: adding a bot with no nav file starts generation
 	Console("tsugibot_add");
 	RunFrames(600.0f, 0.05f);	// generation is time-sliced
@@ -1289,9 +1425,21 @@ int main(int argc, char **argv)
 	if (!strcmp(mode, "nav"))
 		return 0;
 
+	if (!strcmp(mode, "items"))
+	{
+		// one bot alone with items and chargers: it should collect them, battery first
+		g_itemsMode = true;
+		SpawnItem("item_healthkit", Vector(-300, -500, 0));
+		SpawnItem("item_battery", Vector(400, 450, 0));
+		SpawnItem("ammo_9mmclip", Vector(300, -500, 0));
+		SpawnItem("weapon_9mmAR", Vector(-450, 700, 0));
+		SpawnCharger("func_recharge", Vector(-1028, -232, 32), Vector(-1020, -200, 80), 30);
+		SpawnCharger("func_healthcharger", Vector(-1028, 200, 32), Vector(-1020, 232, 80), 50);
+	}
+
 	// 2) bots: free for all
 	{
-		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : "4");
+		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : (g_itemsMode ? "1" : "4"));
 		Console(q);
 	}
 	RunFrames(3.0f, 0.02f);
@@ -1351,6 +1499,21 @@ int main(int argc, char **argv)
 	printf("[harness] detached cleanly\n");
 
 	bool pass = !strcmp(mode, "cmds") || (totalKills > 0 && totalMoved > 1000 && totalShots > 0);
+
+	if (g_itemsMode)
+	{
+		std::string order;
+		for (auto &s : g_pickLog) order += s + " ";
+		printf("[harness] collected: %s\n", order.c_str());
+
+		auto picked = [](const char *cls) { for (auto &s : g_pickLog) if (s == cls) return true; return false; };
+		bool batteryFirst = !g_pickLog.empty() && g_pickLog[0] == "item_battery";
+		bool armedNext = g_pickLog.size() > 1 && g_pickLog[1] == "weapon_9mmAR";
+		printf("[harness] armed right after the battery: %s\n", armedNext ? "yes" : "no");
+		pass = batteryFirst && armedNext && picked("item_healthkit") && picked("func_recharge") && picked("func_healthcharger");
+		printf("[harness] battery first: %s, healthkit: %s, suit charger: %s, health charger: %s\n", batteryFirst ? "yes" : "no",
+			picked("item_healthkit") ? "yes" : "no", picked("func_recharge") ? "yes" : "no", picked("func_healthcharger") ? "yes" : "no");
+	}
 	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
 	return pass ? 0 : 3;
 }

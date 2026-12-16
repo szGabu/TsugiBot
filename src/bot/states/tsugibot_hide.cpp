@@ -154,7 +154,8 @@ void HideState::OnUpdate(CTsugiBot *me)
 	// if we are at our hiding spot, crouch and wait
 	if (m_isAtSpot)
 	{
-		me->Crouch();
+		if (TheGameKind().crouchAtHidingSpot)
+			me->Crouch();
 
 		// while sitting at our hiding spot, if we are being attacked but can't see our attacker, move somewhere else
 		const float hurtRecentlyTime = 1.0f;
@@ -197,7 +198,7 @@ void HideState::OnUpdate(CTsugiBot *me)
 		float dist = toSpot.Length();
 
 		const float crouchDist = 200.0f;
-		if (dist < crouchDist)
+		if (dist < crouchDist && TheGameKind().crouchAtHidingSpot)
 			me->Crouch();
 
 		const float atDist = 20.0f;

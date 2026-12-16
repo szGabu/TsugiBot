@@ -73,6 +73,15 @@ static char *ParseToken(char *data)
 	return data;
 }
 
+// TopColor / BottomColor: 0-255, or "random" for a new color every time
+static int ParseColor(const char *token)
+{
+	if (!isdigit((unsigned char)token[0]))
+		return -1;
+
+	return Q_clamp(Q_atoi(token), 0, 255);
+}
+
 // ---------------------------------------------------------------------------
 // BotProfile
 // ---------------------------------------------------------------------------
@@ -94,8 +103,14 @@ void BotProfile::Inherit(const BotProfile *parent, const BotProfile *baseline)
 			Q_strlcpy(m_weaponPreference[i], parent->m_weaponPreference[i]);
 	}
 
-	if (Q_strcmp(parent->m_skin, baseline->m_skin))
-		Q_strlcpy(m_skin, parent->m_skin);
+	if (Q_strcmp(parent->m_model, baseline->m_model))
+		Q_strlcpy(m_model, parent->m_model);
+
+	if (parent->m_topColor != baseline->m_topColor)
+		m_topColor = parent->m_topColor;
+
+	if (parent->m_bottomColor != baseline->m_bottomColor)
+		m_bottomColor = parent->m_bottomColor;
 
 	if (parent->m_difficultyFlags != baseline->m_difficultyFlags)
 		m_difficultyFlags = parent->m_difficultyFlags;
@@ -302,9 +317,18 @@ bool BotProfileManager::Parse(char *dataFile, const char *filename)
 			{
 				profile->m_skill = Q_atof(token) / 100.0f;
 			}
-			else if (!Q_stricmp("Skin", attributeName))
+			else if (!Q_stricmp("Model", attributeName) || !Q_stricmp("Skin", attributeName))
 			{
-				Q_strlcpy(profile->m_skin, token);
+				// "Skin" is the older name of this attribute
+				Q_strlcpy(profile->m_model, token);
+			}
+			else if (!Q_stricmp("TopColor", attributeName))
+			{
+				profile->m_topColor = ParseColor(token);
+			}
+			else if (!Q_stricmp("BottomColor", attributeName))
+			{
+				profile->m_bottomColor = ParseColor(token);
 			}
 			else if (!Q_stricmp("Teamwork", attributeName))
 			{

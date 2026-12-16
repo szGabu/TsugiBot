@@ -98,6 +98,37 @@ void CTsugiBot::StopFollowing()
 	m_allowAutoFollowTime = gpGlobals->time + 10.0f;
 }
 
+// Start collecting items, if the game kind does it and anything is worth it
+bool CTsugiBot::TryToScavenge(float minScore)
+{
+	if (!TheGameKind().scavenge || !m_scavengeCooldown.IsElapsed())
+		return false;
+
+	if (!m_scavengeState.FindTarget(this, minScore))
+	{
+		// nothing around: don't search again right away
+		// (a picky search, such as Hunt's check for a detour, says nothing about the rest)
+		const float pickyScore = 20.0f;
+		if (minScore < pickyScore)
+			m_scavengeCooldown.Start(RANDOM_FLOAT(4.0f, 8.0f));
+		return false;
+	}
+
+	SetState(&m_scavengeState);
+	return true;
+}
+
+void CTsugiBot::StopScavenging(bool nothingFound)
+{
+	m_scavengeCooldown.Start(nothingFound ? RANDOM_FLOAT(4.0f, 8.0f) : RANDOM_FLOAT(5.0f, 10.0f));
+	Idle();
+}
+
+bool CTsugiBot::IsScavenging() const
+{
+	return m_state == static_cast<const BotState *>(&m_scavengeState);
+}
+
 // Use the entity
 void CTsugiBot::UseEntity(edict_t *pEntity)
 {

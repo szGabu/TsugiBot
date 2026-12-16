@@ -25,6 +25,8 @@ SRCS = \
 	src/bot/bot.cpp \
 	src/bot/bot_profile.cpp \
 	src/bot/bot_weapons.cpp \
+	src/bot/game_kind.cpp \
+	src/bot/player_appearance.cpp \
 	src/bot/tsugibot.cpp \
 	src/bot/tsugibot_init.cpp \
 	src/bot/tsugibot_event.cpp \
@@ -45,6 +47,7 @@ SRCS = \
 	src/bot/states/tsugibot_move_to.cpp \
 	src/bot/states/tsugibot_follow.cpp \
 	src/bot/states/tsugibot_use_entity.cpp \
+	src/bot/states/tsugibot_scavenge.cpp \
 	src/nav/nav_area.cpp \
 	src/nav/nav_file.cpp \
 	src/nav/nav_node.cpp \
@@ -63,8 +66,13 @@ INCLUDES = -Isrc -Isrc/common \
 
 # The ported ReGameDLL code needs C++14 (nullptr, range-for, enum bases).
 # The extra -Wno-* flags only silence noise coming from the SDK headers.
+# -fno-delete-null-pointer-checks: STRING() is pStringBase + offset, and an
+# engine may set pStringBase to NULL and hand out absolute pointers. Clang
+# (the zig toolchain) treats NULL + offset as undefined and folds the
+# result to NULL, so every classname read as empty.
 CXXFLAGS = -std=gnu++14 -O2 \
 	-fno-exceptions -fno-rtti -fvisibility=hidden -fno-strict-aliasing \
+	-fno-delete-null-pointer-checks \
 	-Wall -Wno-unknown-pragmas -Wno-attributes -Wno-write-strings \
 	-Wno-endif-labels -Wno-switch
 
@@ -143,4 +151,5 @@ $(OUTDIR)/fake_engine: tests/fake_engine.cpp
 
 test: $(LINUX_TARGET) $(OUTDIR)/fake_engine
 	cd $(OUTDIR) && mkdir -p harnessgame/addons/tsugibot && cp ../addons/tsugibot/BotProfile.db harnessgame/addons/tsugibot/ && \
-		./fake_engine ./$(NAME)_i386.so full && ./fake_engine ./$(NAME)_i386.so team
+		./fake_engine ./$(NAME)_i386.so full && ./fake_engine ./$(NAME)_i386.so team && \
+		./fake_engine ./$(NAME)_i386.so items

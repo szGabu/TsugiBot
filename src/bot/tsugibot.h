@@ -13,6 +13,7 @@
 
 #include "bot/bot.h"
 #include "bot/bot_profile.h"
+#include "bot/game_kind.h"
 
 class CTsugiBot;
 
@@ -47,6 +48,7 @@ public:
 
 private:
 	CNavArea *m_huntArea;
+	CountdownTimer m_scavengeCheckTimer;
 };
 
 class AttackState: public BotState
@@ -206,10 +208,55 @@ private:
 	EntityHandle<> m_entity;
 };
 
+// Look for items and wall chargers and collect them, until combat starts
+class ScavengeState: public BotState
+{
+public:
+	ScavengeState() { memset(m_ignored, 0, sizeof(m_ignored)); }
+
+	virtual void OnEnter(CTsugiBot *me);
+	virtual void OnUpdate(CTsugiBot *me);
+	virtual void OnExit(CTsugiBot *me);
+	virtual const char *GetName() const { return "Scavenge"; }
+
+	edict_t *FindTarget(CTsugiBot *me, float minScore);		// most worthwhile thing to collect nearby, or nullptr
+
+private:
+	float GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger);
+	bool SelectTarget(CTsugiBot *me);
+	void GiveUpTarget(CTsugiBot *me);
+	bool IsIgnored(const edict_t *pEntity) const;
+	void Ignore(const edict_t *pEntity);
+
+	EntityHandle<> m_target;
+	bool m_isCharger;
+	Vector m_targetPos;					// item origin, or charger center
+	Vector m_goalPos;					// where we walk to
+	CountdownTimer m_targetTimer;		// give up on the target when this runs out
+	int m_collected;
+
+	bool m_isCharging;
+	float m_lastCharge;
+	CountdownTimer m_chargeTimer;
+
+	// targets we failed to collect, skipped for a while
+	enum { MAX_IGNORED = 8 };
+	struct IgnoredTarget
+	{
+		const edict_t *entity;
+		float until;
+	} m_ignored[MAX_IGNORED];
+};
+
+int GetBestArmedPriority(const CTsugiBot *me);	// priority of the best weapon we own and can fire, 0 if none
+bool IsPoorlyArmed(const CTsugiBot *me);		// true if we only have weak weapons (or none with ammo)
+
 // The bot
 class CTsugiBot: public CBot
 {
 public:
+	friend class ScavengeState;
+
 	CTsugiBot();
 
 	virtual void OnTakeDamage(edict_t *pAttacker, float flDamage);	// invoked when injured by something
@@ -257,6 +304,10 @@ public:
 	void Hunt();
 	bool IsHunting() const;								// returns true if bot is currently hunting
 
+	bool TryToScavenge(float minScore = 10.0f);			// start collecting items if any are worth it, return false if not
+	void StopScavenging(bool nothingFound);				// back to Idle, and don't look again for a while if nothing was found
+	bool IsScavenging() const;							// returns true if bot is currently collecting items
+
 	void Attack(edict_t *victim);
 	void FireWeaponAtEnemy();							// fire our active weapon towards our current enemy
 	void StopAttacking();
@@ -300,6 +351,7 @@ public:
 		MOVE_TO_SNIPER_SPOT,
 		SNIPING,
 		USE_ENTITY,
+		SCAVENGE,
 
 		NUM_TASKS
 	};
@@ -542,6 +594,8 @@ private:
 	HideState m_hideState;
 	FollowState m_followState;
 	UseEntityState m_useEntityState;
+	ScavengeState m_scavengeState;
+	CountdownTimer m_scavengeCooldown;			// don't look for items until this runs out
 
 	// TODO: Allow multiple simultaneous state machines (look around, etc)
 	void SetState(BotState *state);				// set the current behavior state

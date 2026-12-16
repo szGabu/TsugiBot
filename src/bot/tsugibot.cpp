@@ -53,6 +53,13 @@ int GetBotFollowCount(edict_t *pLeader)
 // Change movement speed to walking
 void CTsugiBot::Walk()
 {
+	// fast paced games never walk
+	if (!TheGameKind().allowWalk)
+	{
+		Run();
+		return;
+	}
+
 	if (m_mustRunTimer.IsElapsed())
 	{
 		CBot::Walk();

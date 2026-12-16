@@ -166,7 +166,14 @@ public:
 	void Print(const char *format, ...) const;
 	void PrintIfWatched(const char *format, ...) const;
 
-	void BotThink();			// invoked by the bot manager every server frame
+	void BotThink();			// one AI tick: upkeep, full update when due, then a movement command
+
+	// Fixed-rate think timing (ported from jk_botti). The manager adds each
+	// server frame's duration with AddFrameTime(), then runs one tick per
+	// NextThinkTick() that returns true.
+	void AddFrameTime(float frameDelta) { m_frameAccumulator += frameDelta; }
+	bool NextThinkTick();
+	void JitterThinkTime();
 	bool IsNetClient() const { return false; }
 
 	const BotProfile *GetProfile() const { return m_profile; }
@@ -192,7 +199,7 @@ protected:
 	void ResetCommand();
 
 private:
-	unsigned char ThrottledMsec() const;
+	void UpdateFrameTiming();
 	bool RunMimicCommand(usercmd_t &botCmd);
 
 	// return the speed at which we should move
@@ -202,9 +209,9 @@ private:
 	static unsigned int m_nextID;
 
 	// Think mechanism variables
-	float m_flNextBotThink;
 	float m_flNextFullBotThink;
-	float m_flPreviousCommandTime;
+	float m_frameAccumulator;		// game time owed to this bot, in seconds
+	unsigned char m_msecVal;		// msec of the command sent this tick
 
 	bool m_isRunning;
 	bool m_isCrouching;
@@ -235,8 +242,16 @@ inline void CBot::SetModel(const char *modelName)
 inline float CBot::GetMoveSpeed()
 {
 	float speed = pev->maxspeed;
+
+	// Half-Life never sets a player's maxspeed: the engine then uses sv_maxspeed
 	if (speed <= 0.0f)
-		speed = 270.0f;
+	{
+		static cvar_t *sv_maxspeed = nullptr;
+		if (!sv_maxspeed)
+			sv_maxspeed = CVAR_GET_POINTER("sv_maxspeed");
+
+		speed = (sv_maxspeed && sv_maxspeed->value > 0.0f) ? sv_maxspeed->value : 320.0f;
+	}
 
 	if (m_isRunning || m_isCrouching)
 		return speed;
