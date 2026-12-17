@@ -77,7 +77,22 @@ struct PlayerState
 	int spawns;
 	int gaussInAttack;		// 0 idle, 1 spinning up, 2 charging
 	float gaussStartCharge, gaussIdle, gaussNextAmmoBurn, gaussAmmoStartCharge, nextAttack;
+
+	// "longjump" mode
+	unsigned short lastButtons;
+	bool inLongJump;		// in the air from a long jump
+	bool crashed;			// that long jump hit a wall
+	int longJumps;
+	int lastSide;
 };
+
+// "longjump" mode: every player has the long jump module, players fall and
+// jump (after pm_shared), and the floor has a deep pit in it
+static bool g_longJumpMode = false;
+static int g_longJumps = 0, g_ljCrashes = 0, g_ljPitFalls = 0, g_walkPitFalls = 0;
+static int g_ljCombat = 0, g_ljCombatLeft = 0, g_ljCombatRight = 0, g_ljCombatToward = 0, g_ljCombatAlternate = 0;
+static const Vector g_pitMins(250, 250, -464), g_pitMaxs(700, 650, 0);
+static cvar_t g_cvGravity = { "sv_gravity", "800", 0, 800.0f, nullptr };
 static PlayerState g_player[MAX_PLAYERS + 1];
 
 // Stand-in for CBaseEntity/CBaseMonster: the plugin finds Classify() and
@@ -113,7 +128,17 @@ static std::vector<Box> g_world;
 static void BuildWorld()
 {
 	// floor
-	g_world.push_back({ Vector(-1100, -1100, -64), Vector(1100, 1100, 0) });
+	if (g_longJumpMode)
+	{
+		// around a pit that is deadly to fall in
+		g_world.push_back({ Vector(-1100, -1100, -464), Vector(g_pitMins.x, 1100, 0) });
+		g_world.push_back({ Vector(g_pitMaxs.x, -1100, -464), Vector(1100, 1100, 0) });
+		g_world.push_back({ Vector(g_pitMins.x, -1100, -464), Vector(g_pitMaxs.x, g_pitMins.y, 0) });
+		g_world.push_back({ Vector(g_pitMins.x, g_pitMaxs.y, -464), Vector(g_pitMaxs.x, 1100, 0) });
+		g_world.push_back({ Vector(g_pitMins.x, g_pitMins.y, -528), Vector(g_pitMaxs.x, g_pitMaxs.y, -464) });
+	}
+	else
+		g_world.push_back({ Vector(-1100, -1100, -64), Vector(1100, 1100, 0) });
 	// ceiling
 	g_world.push_back({ Vector(-1100, -1100, 256), Vector(1100, 1100, 320) });
 	// outer walls
@@ -646,7 +671,7 @@ static int E_IsDedicatedServer() { return 1; }
 static cvar_t *E_CVarGetPointer2(const char *n) { return E_CVarGetPointer(n); }
 static unsigned int E_GetPlayerWONId(edict_t *) { return 0; }
 static void E_Info_RemoveKey(char *, const char *) {}
-static const char *E_GetPhysicsKeyValue(const edict_t *, const char *) { return ""; }
+static const char *E_GetPhysicsKeyValue(const edict_t *, const char *key) { return (g_longJumpMode && !strcmp(key, "slj")) ? "1" : ""; }
 static void E_SetPhysicsKeyValue(const edict_t *, const char *, const char *) {}
 static const char *E_GetPhysicsInfoString(const edict_t *) { return ""; }
 static unsigned short E_PrecacheEvent(int, const char *) { return 1; }
@@ -1142,6 +1167,7 @@ static void SpawnPlayer(int i)
 	e->v.angles = e->v.v_angle = Vector(0, (float)(rand() % 360), 0);
 	e->v.velocity = Vector(0, 0, 0);
 	E_SetOrigin(e, spot);
+	ps.inLongJump = false;
 
 	if (g_teamplay)
 		e->v.team = (i % 2) + 1;
@@ -1621,6 +1647,156 @@ static void GaussThink(int i, unsigned short buttons)
 	}
 }
 
+// "longjump" mode movement: ground and air physics after pm_shared, enough
+// to check where long jumps go. Only the world blocks movement.
+static void LongJumpModeMove(int i, edict_t *e, float forwardmove, float sidemove, unsigned short buttons, float dt)
+{
+	PlayerState &ps = g_player[i];
+	const float gravity = 800.0f;
+	bool onGround = (e->v.flags & FL_ONGROUND) != 0;
+	unsigned short pressed = buttons & ~ps.lastButtons;
+	ps.lastButtons = buttons;
+
+	if (onGround)
+	{
+		float maxspeed = 270.0f;
+		if (e->v.flags & FL_DUCKING) maxspeed *= 0.333f;
+		E_MakeVectors(Vector(0, e->v.v_angle.y, 0));
+		Vector wish = g_globals.v_forward * forwardmove + g_globals.v_right * sidemove;
+		wish.z = 0;
+		float speed = wish.Length();
+		if (speed > maxspeed) wish = wish * (maxspeed / speed);
+
+		float prevSpeed = e->v.velocity.Length();
+		e->v.velocity = Vector(wish.x, wish.y, 0);
+
+		if (pressed & IN_JUMP)
+		{
+			onGround = false;
+
+			if ((pressed & IN_DUCK) && prevSpeed > 50.0f)
+			{
+				// PM_Jump: along the view, pitch included
+				E_MakeVectors(e->v.v_angle);
+				e->v.velocity = Vector(g_globals.v_forward.x * 560.0f, g_globals.v_forward.y * 560.0f, sqrtf(2 * 800 * 56.0f));
+				ps.inLongJump = true;
+				ps.crashed = false;
+				ps.longJumps++;
+				g_longJumps++;
+
+				// a jump with a visible enemy near: which side of it does it go to
+				float launchYaw = e->v.v_angle.y;
+				int enemy = 0;
+				float enemyDist = 1500.0f;
+				for (int j = 1; j <= MAX_PLAYERS; j++)
+				{
+					edict_t *o = &g_edicts[j];
+					if (j == i || !g_player[j].inUse || o->v.deadflag != DEAD_NO)
+						continue;
+					float d = (o->v.origin - e->v.origin).Length2D();
+					TraceResult tr;
+					DoTrace(e->v.origin, o->v.origin, Vector(0, 0, 0), Vector(0, 0, 0), false, nullptr, &tr);
+					if (d < enemyDist && tr.flFraction >= 1.0f)
+					{
+						enemyDist = d;
+						enemy = j;
+					}
+				}
+
+				if (enemy)
+				{
+					Vector to = g_edicts[enemy].v.origin - e->v.origin;
+					float off = launchYaw - atan2f(to.y, to.x) * 180.0f / (float)M_PI;
+					while (off > 180.0f) off -= 360.0f;
+					while (off < -180.0f) off += 360.0f;
+
+					int side = off > 0.0f ? 1 : -1;
+					g_ljCombat++;
+					if (side > 0) g_ljCombatLeft++; else g_ljCombatRight++;
+					if (fabsf(off) < 90.0f) g_ljCombatToward++;
+					if (ps.lastSide && side != ps.lastSide) g_ljCombatAlternate++;
+					ps.lastSide = side;
+				}
+			}
+			else
+			{
+				e->v.velocity.z = sqrtf(2 * 800 * 45.0f);
+				ps.inLongJump = false;
+			}
+		}
+	}
+
+	// gravity in two halves around the move, like PM_AddCorrectGravity and
+	// PM_FixupGravityVelocity, so the arc is exact
+	bool inAir = !onGround;
+	if (inAir)
+		e->v.velocity.z -= 0.5f * gravity * dt;
+
+	Vector pos = e->v.origin;
+	Vector move = e->v.velocity * dt;
+	for (int bump = 0; bump < 3 && move.Length() > 0.0f; bump++)
+	{
+		TraceResult tr;
+		E_TraceHull(pos, pos + move, 1, 1, e, &tr);	// players pass through each other
+		pos = tr.vecEndPos;
+		if (tr.flFraction >= 1.0f)
+			break;
+
+		if (!onGround && tr.vecPlaneNormal.z >= 0.7f && e->v.velocity.z <= 0.0f)
+		{
+			onGround = true;
+			ps.inLongJump = false;
+		}
+		else if (!onGround && tr.vecPlaneNormal.z < 0.7f && tr.pHit == &g_edicts[0] && ps.inLongJump && !ps.crashed)
+		{
+			ps.crashed = true;
+			g_ljCrashes++;
+			printf("[harness] %s crashed into a wall long jumping at (%.0f,%.0f,%.0f)\n", STRING(e->v.netname), pos.x, pos.y, pos.z);
+		}
+
+		move = move * (1.0f - tr.flFraction);
+		move = move - tr.vecPlaneNormal * DotProduct(move, tr.vecPlaneNormal);
+		e->v.velocity = e->v.velocity - tr.vecPlaneNormal * DotProduct(e->v.velocity, tr.vecPlaneNormal);
+	}
+
+	if (inAir && !onGround)
+		e->v.velocity.z -= 0.5f * gravity * dt;
+
+	// walking off a ledge
+	if (onGround)
+	{
+		TraceResult tr;
+		E_TraceHull(pos + Vector(0, 0, 2), pos - Vector(0, 0, 4), 1, 1, e, &tr);
+		if (tr.flFraction >= 1.0f)
+			onGround = false;
+		else
+		{
+			pos = tr.vecEndPos;
+			e->v.velocity.z = 0.0f;
+		}
+	}
+
+	ps.distanceMoved += (pos - e->v.origin).Length2D();
+	E_SetOrigin(e, pos);
+	if (onGround) e->v.flags |= FL_ONGROUND;
+	else e->v.flags &= ~FL_ONGROUND;
+
+	// the pit kills
+	if (pos.z < -150.0f)
+	{
+		if (ps.inLongJump)
+		{
+			g_ljPitFalls++;
+			printf("[harness] %s long jumped into the pit\n", STRING(e->v.netname));
+		}
+		else
+			g_walkPitFalls++;
+
+		ps.inLongJump = false;
+		Kill(i, 0);
+	}
+}
+
 static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmove, float sidemove, float upmove, unsigned short buttons, byte impulse, byte msec)
 {
 	int i = E_IndexOfEdict(e);
@@ -1645,38 +1821,48 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 	if (buttons & IN_DUCK) { e->v.flags |= FL_DUCKING; e->v.view_ofs = Vector(0, 0, 12); }
 	else { e->v.flags &= ~FL_DUCKING; e->v.view_ofs = Vector(0, 0, 28); }
 
-	float maxspeed = 270.0f;
-	if (e->v.flags & FL_DUCKING) maxspeed *= 0.333f;
-	E_MakeVectors(Vector(0, e->v.v_angle.y, 0));
-	Vector wish = g_globals.v_forward * forwardmove + g_globals.v_right * sidemove;
-	wish.z = 0;
-	float speed = wish.Length();
-	if (speed > maxspeed) { wish = wish * (maxspeed / speed); }
-	e->v.velocity.x = wish.x;
-	e->v.velocity.y = wish.y;
-
-	Vector start = e->v.origin;
-	Vector end = start + e->v.velocity * dt;
-	TraceResult tr;
-	E_TraceHull(start, end, 0, 1, e, &tr);
-	Vector newPos = tr.vecEndPos;
-	if (tr.flFraction < 1.0f)
+	if (g_longJumpMode)
 	{
-		// slide
-		Vector rest = end - tr.vecEndPos;
-		rest = rest - tr.vecPlaneNormal * DotProduct(rest, tr.vecPlaneNormal);
-		TraceResult tr2;
-		E_TraceHull(tr.vecEndPos, tr.vecEndPos + rest, 0, 1, e, &tr2);
-		newPos = tr2.vecEndPos;
-
-		if (g_plugDll.pfnTouch && tr.pHit && tr.pHit != &g_edicts[0])
-			g_plugDll.pfnTouch(e, tr.pHit);
+		LongJumpModeMove(i, e, forwardmove, sidemove, buttons, dt);
+		e->v.angles = Vector(e->v.v_angle.x / -3.0f, e->v.v_angle.y, 0);
+		if (e->v.deadflag != DEAD_NO)
+			return;
 	}
-	newPos.z = 36.0f;	// flat floor
-	ps.distanceMoved += (newPos - e->v.origin).Length2D();
-	E_SetOrigin(e, newPos);
-	e->v.flags |= FL_ONGROUND;
-	e->v.angles = Vector(e->v.v_angle.x / -3.0f, e->v.v_angle.y, 0);
+	else
+	{
+		float maxspeed = 270.0f;
+		if (e->v.flags & FL_DUCKING) maxspeed *= 0.333f;
+		E_MakeVectors(Vector(0, e->v.v_angle.y, 0));
+		Vector wish = g_globals.v_forward * forwardmove + g_globals.v_right * sidemove;
+		wish.z = 0;
+		float speed = wish.Length();
+		if (speed > maxspeed) { wish = wish * (maxspeed / speed); }
+		e->v.velocity.x = wish.x;
+		e->v.velocity.y = wish.y;
+
+		Vector start = e->v.origin;
+		Vector end = start + e->v.velocity * dt;
+		TraceResult tr;
+		E_TraceHull(start, end, 0, 1, e, &tr);
+		Vector newPos = tr.vecEndPos;
+		if (tr.flFraction < 1.0f)
+		{
+			// slide
+			Vector rest = end - tr.vecEndPos;
+			rest = rest - tr.vecPlaneNormal * DotProduct(rest, tr.vecPlaneNormal);
+			TraceResult tr2;
+			E_TraceHull(tr.vecEndPos, tr.vecEndPos + rest, 0, 1, e, &tr2);
+			newPos = tr2.vecEndPos;
+
+			if (g_plugDll.pfnTouch && tr.pHit && tr.pHit != &g_edicts[0])
+				g_plugDll.pfnTouch(e, tr.pHit);
+		}
+		newPos.z = 36.0f;	// flat floor
+		ps.distanceMoved += (newPos - e->v.origin).Length2D();
+		E_SetOrigin(e, newPos);
+		e->v.flags |= FL_ONGROUND;
+		e->v.angles = Vector(e->v.v_angle.x / -3.0f, e->v.v_angle.y, 0);
+	}
 
 	if (buttons & IN_RELOAD && IsGun(ps.activeWeapon) && ps.clip < 50 && ps.ammo > 0)
 	{
@@ -1885,13 +2071,16 @@ int main(int argc, char **argv)
 {
 	const char *plugin = argc > 1 ? argv[1] : "./tsugibot_mm_i386.so";
 	g_verbose = getenv("HARNESS_VERBOSE") != nullptr;
-	srand(1234);
+	srand(getenv("HARNESS_SEED") ? atoi(getenv("HARNESS_SEED")) : 1234);
 
 	mkdir(g_gameDir.c_str(), 0755);
 	mkdir((g_gameDir + "/maps").c_str(), 0755);
 
+	g_longJumpMode = argc > 2 && !strcmp(argv[2], "longjump");
+
 	BuildWorld();
 	BuildEngineTable();
+	E_CVarRegister(&g_cvGravity);
 
 	memset(&g_globals, 0, sizeof(g_globals));
 	g_globals.maxClients = MAX_PLAYERS;
@@ -2179,6 +2368,18 @@ int main(int argc, char **argv)
 			pass = pass && g_irelationshipCalls > 0 && g_fakeConfigManager.m_loads == 1 && g_fakeConfigManager.m_closes == 1;
 		else
 			pass = pass && g_irelationshipCalls == 0 && g_classifyCalls == 0;	// Metamod only: no virtual calls
+	}
+	if (g_longJumpMode)
+	{
+		printf("[harness] long jumps=%d (with a visible enemy %d: left %d, right %d, towards it %d, switched side %d)\n",
+			g_longJumps, g_ljCombat, g_ljCombatLeft, g_ljCombatRight, g_ljCombatToward, g_ljCombatAlternate);
+		printf("[harness] long jumps into a wall=%d, into the pit=%d (walked into the pit %d)\n", g_ljCrashes, g_ljPitFalls, g_walkPitFalls);
+
+		// plenty of jumps, in fights to both sides, mostly towards the enemy,
+		// and never into a wall or the pit
+		pass = pass && g_longJumps >= 30 && g_ljCombat >= 10 && g_longJumps - g_ljCombat >= 5;
+		pass = pass && g_ljCombatLeft > 0 && g_ljCombatRight > 0 && g_ljCombatToward * 2 > g_ljCombat;
+		pass = pass && g_ljCrashes == 0 && g_ljPitFalls == 0;
 	}
 	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
 	return pass ? 0 : 3;

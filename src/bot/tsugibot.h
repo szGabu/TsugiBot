@@ -272,6 +272,13 @@ public:
 	virtual void Walk();
 	virtual bool Jump(bool mustJump = false);								// returns true if jump was started
 
+	// long jump module (tsugibot_longjump.cpp)
+	bool HasLongJump() const;												// do we carry the long jump module
+	bool TryPathLongJump();													// long jump down our path, if it is safe to
+	bool TryCombatLongJump(edict_t *pEnemy);								// long jump from side to side towards the enemy, if it is safe to
+	bool IsLongJumping();													// in the air from a long jump
+	virtual void OnLongJumpStarted();
+
 	virtual void OnEvent(GameEventType event, edict_t *pEntity = nullptr, edict_t *pOther = nullptr);	// invoked when event occurs in the game (some events have NULL entity)
 
 	#define CHECK_FOV true
@@ -621,6 +628,14 @@ private:
 	EntityHandle<> m_avoid;						// higher priority player we need to make way for
 	float m_avoidTimestamp;
 	bool m_isJumpCrouching;
+
+	bool CanStartLongJump(float minSpeed);
+	bool CheckLongJump(float yaw, Vector *landing) const;	// simulate a long jump: is it safe, where does it land
+	float m_nextLongJumpTimestamp;			// no long jump before this time
+	float m_nextLongJumpCheckTimestamp;		// don't look for a place to long jump to before this time
+	int m_longJumpSide;						// side of the enemy the next combat long jump goes to (1 left, -1 right)
+	int m_longJumpPathIndex;				// path index a pending path long jump lands at
+	const CNavArea *m_longJumpPathArea;		// and the area at that index
 	bool m_isJumpCrouched;
 	float m_jumpCrouchTimestamp;
 

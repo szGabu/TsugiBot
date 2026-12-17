@@ -438,9 +438,14 @@ void AttackState::OnUpdate(CTsugiBot *me)
 	if (gpGlobals->time > m_reacquireTimestamp)
 		me->FireWeaponAtEnemy();
 
+	// with the long jump module, long jump from side to side towards the enemy
+	if (!m_crouchAndHold && me->IsEnemyVisible())
+		me->TryCombatLongJump(pEnemy);
+
 	// do dodge behavior
 	// If sniping or crouching, stand still.
-	if (m_dodge && !me->IsUsingSniperRifle() && !m_crouchAndHold)
+	// In the air after a long jump, steering would only bend the jump.
+	if (m_dodge && !me->IsUsingSniperRifle() && !m_crouchAndHold && !me->IsLongJumping())
 	{
 		const GameKindProfile &kind = TheGameKind();
 

@@ -102,6 +102,15 @@ public:
 
 	virtual void ClearMovement();				// zero any MoveForward(), Jump(), etc
 
+	// Long jump (HL long jump module): the next command presses duck and jump
+	// together with the view turned to 'yaw', which is where the game launches
+	// the player. The view turns back right after, so aiming isn't disturbed.
+	// The request expires if the jump can't start within a short time.
+	void LongJump(float yaw);
+	bool IsLongJumpPending() const { return m_longJumpPending; }
+	float GetLongJumpTimestamp() const { return m_longJumpTimestamp; }	// when the last long jump started
+	virtual void OnLongJumpStarted() {}
+
 	// Invoke "use" key
 	virtual void UseEnvironment();
 
@@ -237,6 +246,13 @@ private:
 	unsigned short m_blockedButtons;	// see BlockButtons()
 	float m_blockedButtonsUntil;
 	float m_jumpTimestamp;
+
+	bool StartLongJump(usercmd_t &cmd);
+
+	bool m_longJumpPending;			// see LongJump()
+	float m_longJumpYaw;
+	float m_longJumpRequestTimestamp;
+	float m_longJumpTimestamp;
 
 	struct PostureContext
 	{

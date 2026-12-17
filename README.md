@@ -9,6 +9,7 @@ TsugiBots **do not need waypoints**. They navigate with a `.nav` navigation mesh
 - Works next to any Half-Life game DLL. The AI only reads edicts, user messages, sounds and events, and never touches the game DLL's classes. It is intended to be a bot that can be dropped and used in any game.
 - No waypoint files. The navigation mesh is loaded from `maps/<mapname>.nav` when the map starts, and built automatically if it doesn't exist.
 - Bots see and hear (footsteps, gunfire, noises), investigate, hide, hunt, follow human teammates, collect items and use wall chargers.
+- Bots that carry the long jump module use it all the time: down long straight stretches of their path, and from side to side towards their target in a fight. Every jump is checked first so it never ends in a wall, a pit, lava or a fall that hurts.
 - Bots recognize and fight monsters (`FL_MONSTER` entities), with optional help from AMX Mod X.
 - Per-mod tuning: arena style for Half-Life Deathmatch and similar, and tactical style for slower paced games.
 - Bot personalities come from a `BotProfile.db` file, in the same format as the Counter-Strike: Condition Zero one.
@@ -93,6 +94,7 @@ All convars are registered with the `tsugibot_` prefix, so TsugiBot can sit next
 | Convar | Default | Description |
 | --- | --- | --- |
 | `tsugibot_gamekind` | `auto` | How bots play: `auto` (detect from the game directory), `arena`, `tactical` or `coop`. See [Mod Support](#mod-support). |
+| `tsugibot_longjump` | `1` | If non-zero, bots that carry the long jump module use it, in game kinds that allow it (`arena` and `coop`). |
 | `tsugibot_walk` | `0` | If non-zero, bots walk along their paths instead of running. |
 | `tsugibot_zombie` | `0` | If non-zero, bots stand still and do nothing, for testing. |
 | `tsugibot_stop` | `0` | If non-zero, bots stop acting after their basic per-frame update. |
@@ -133,6 +135,7 @@ Tactical games have CS-Specific behavior stripped, so normal CSBots may be more 
 
 Other mod related behavior:
 
+- **Long jump.** A bot has the long jump module when its `slj` physics key is `1`. That is the key the game sets on pickup and the player movement code reads back, in every mod built on the Half-Life player movement code, so no mod is special-cased. Bots launch it the way players do (duck and jump while moving) and simulate the jump's arc against the map and the navigation mesh before every jump.
 - **Teams.** Team games (`mp_teamplay`) pick a bot's team through its player model.
 - **Weapons.** Bots know the Half-Life deathmatch weapons (9mmAR, shotgun, 357, crossbow, RPG, gauss, egon, and so on), including alt-fire. `WeaponPreference` in a profile may list weapons of several mods, since unknown names are ignored.
 - **Models.** Mods whose `liblist.gam` sets `"nomodels" "1"` ignore model and color settings, and keep the game's own.
