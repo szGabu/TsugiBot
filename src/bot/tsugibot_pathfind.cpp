@@ -1516,6 +1516,10 @@ CTsugiBot::PathResult CTsugiBot::UpdatePathMovement(bool allowSpeedChange)
 	// or we have run out of patience
 	if (!m_isWaitingBehindFriend || m_politeTimer.IsElapsed())
 	{
+		// cover long straight stretches of the path with the long jump module
+		if (!nearEndOfPath && !m_isWaitingBehindFriend && !m_isStuck && !IsNearJump())
+			TryPathLongJump();
+
 		// Move along path
 		MoveTowardsPosition(&adjustedGoal);
 
