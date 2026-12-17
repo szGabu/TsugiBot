@@ -33,6 +33,8 @@ CBot::CBot()
 	m_jumpTimestamp = 0.0f;
 	m_postureStackIndex = 0;
 	m_reloadTimestamp = 0.0f;
+	m_longJumpPending = false;
+	m_longJumpTimestamp = 0.0f;
 }
 
 // Prepare bot for action
@@ -61,6 +63,8 @@ void CBot::Spawn()
 
 	m_jumpTimestamp = 0.0f;
 	m_reloadTimestamp = 0.0f;
+	m_longJumpPending = false;
+	m_longJumpTimestamp = 0.0f;
 
 	// Command interface variable initialization
 	ResetCommand();
@@ -396,6 +400,7 @@ void CBot::ExecuteCommand()
 
 	// Run mimic command
 	usercmd_t botCmd;
+	bool launched = false;
 	if (!RunMimicCommand(botCmd))
 	{
 		botCmd.forwardmove = (pev->flags & FL_FROZEN) ? 0.0f : m_forwardSpeed;
@@ -404,6 +409,9 @@ void CBot::ExecuteCommand()
 		botCmd.buttons     = buttons;
 		botCmd.impulse     = 0;
 		botCmd.viewangles  = pev->v_angle;
+
+		if (StartLongJump(botCmd))
+			launched = true;
 	}
 
 	// player model is "munged"
@@ -411,10 +419,70 @@ void CBot::ExecuteCommand()
 	pev->angles.x /= -3.0f;
 
 	// Run the command
+	const Vector aimAngles = pev->v_angle;
 	g_engfuncs.pfnRunPlayerMove(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, botCmd.impulse, adjustedMSec);
+
+	if (launched)
+	{
+		// the view only turned for the launch: keep aiming where we were
+		pev->v_angle = aimAngles;
+		pev->angles = aimAngles;
+		pev->angles.x /= -3.0f;
+
+		m_longJumpTimestamp = gpGlobals->time;
+		m_jumpTimestamp = gpGlobals->time;
+		OnLongJumpStarted();
+	}
 
 	// a jump/use/reload is a single press: don't hold it for the following frames
 	m_buttonFlags &= ~(IN_JUMP | IN_USE | IN_RELOAD);
+}
+
+void CBot::LongJump(float yaw)
+{
+	m_longJumpPending = true;
+	m_longJumpYaw = yaw;
+	m_longJumpRequestTimestamp = gpGlobals->time;
+}
+
+// Turn a pending LongJump() into this command. The game (pm_shared PM_Jump)
+// long jumps when jump is pressed while ducking, the duck press is less than
+// a second old, the player moves faster than 50 and the "slj" physics key is
+// 1. It launches along the view (pitch included), so the view is levelled and
+// turned to the jump direction for this one command.
+bool CBot::StartLongJump(usercmd_t &cmd)
+{
+	if (!m_longJumpPending)
+		return false;
+
+	// a jump the bot couldn't start soon after asking was checked against a
+	// position it has left by now
+	const float maxDelay = 0.2f;
+	if (gpGlobals->time - m_longJumpRequestTimestamp > maxDelay || !IsAlive() || (pev->flags & FL_FROZEN))
+	{
+		m_longJumpPending = false;
+		return false;
+	}
+
+	// duck and jump must both be new presses, on the ground, standing up
+	if (!(pev->flags & FL_ONGROUND) || (pev->flags & FL_DUCKING) || (pev->button & (IN_DUCK | IN_JUMP)))
+		return false;
+
+	if (pev->velocity.Length() <= 50.0f)
+		return false;
+
+	m_longJumpPending = false;
+
+	cmd.viewangles = Vector(0.0f, m_longJumpYaw, 0.0f);
+	cmd.forwardmove = GetMoveSpeed();
+	cmd.sidemove = 0.0f;
+
+	// a shot fired now would go where we jump, not at the target (buttons
+	// held to charge a weapon stay down)
+	cmd.buttons &= ~((m_buttonFlags & ~m_heldButtons) & (IN_ATTACK | IN_ATTACK2));
+	cmd.buttons |= IN_DUCK | IN_JUMP;
+
+	return true;
 }
 
 // Copy the movement of a human player (tsugibot_mimic <player index>)

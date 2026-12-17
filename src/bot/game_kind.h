@@ -47,6 +47,9 @@ struct GameKindProfile
 
 	// items
 	bool scavenge;					// collect items and use wall chargers between fights
+
+	// long jump module
+	bool useLongJump;				// bots carrying it long jump while moving and in combat
 };
 
 // Re-evaluate the game kind from tsugibot_gamekind and the game dir.
