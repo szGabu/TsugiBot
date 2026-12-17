@@ -234,3 +234,5 @@ Much of the bot AI is derived from [ReGameDLL_CS](https://github.com/rehlds/ReGa
 - The original CSBot by Michael S. Booth and Turtle Rock Studios, for Valve.
 - The [ReGameDLL_CS](https://github.com/rehlds/ReGameDLL_CS) contributors, for the reverse engineering.
 - [Metamod-P](https://github.com/Bots-United/metamod-p) and [AMX Mod X](https://www.amxmodx.org/).
+
+![Alt](https://repobeats.axiom.co/api/embed/0108f171ee9708c0b84c898b6f8049d8fb350c15.svg "Repobeats analytics image")
