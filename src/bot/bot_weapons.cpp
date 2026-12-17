@@ -50,21 +50,26 @@ static const BotWeaponAltFire s_mp5AltFire = { IN_ATTACK2, 300.0f, 1200.0f, 0, t
 // pellets for 2 shells, then 1.5s to recover. A point blank finisher.
 static const BotWeaponAltFire s_shotgunAltFire = { IN_ATTACK2, 0.0f, 160.0f, 2, false, 0.0f, 0.0f };
 
+// Priorities are tuned against the range bonus in RateWeapon() (up to +20 at
+// the ideal range, score / 4 past the max range):
+//  - gauss outranks egon at every distance
+//  - 9mmAR is short/medium range since its HL25 nerf; past about
+//    550 units the 357 takes over
 static const KnownWeapon s_knownWeapons[] =
 {
 	// Half-Life
 	{ "weapon_crowbar",       WEAPONCLASS_MELEE,      10,   0.0f,   40.0f,   64.0f, true,  true  },
 	{ "weapon_9mmhandgun",    WEAPONCLASS_PISTOL,     40,   0.0f,  400.0f, 2000.0f, false, false, {}, s_glockAltFire },
 	{ "weapon_glock",         WEAPONCLASS_PISTOL,     40,   0.0f,  400.0f, 2000.0f, false, false, {}, s_glockAltFire },
-	{ "weapon_357",           WEAPONCLASS_PISTOL,     55,   0.0f,  600.0f, 3000.0f, false, false },
-	{ "weapon_python",        WEAPONCLASS_PISTOL,     55,   0.0f,  600.0f, 3000.0f, false, false },
-	{ "weapon_9mmAR",         WEAPONCLASS_AUTOMATIC,  70,   0.0f,  500.0f, 2000.0f, true,  false, {}, s_mp5AltFire },
-	{ "weapon_mp5",           WEAPONCLASS_AUTOMATIC,  70,   0.0f,  500.0f, 2000.0f, true,  false, {}, s_mp5AltFire },
+	{ "weapon_357",           WEAPONCLASS_PISTOL,     62,   0.0f,  600.0f, 3000.0f, false, false },
+	{ "weapon_python",        WEAPONCLASS_PISTOL,     62,   0.0f,  600.0f, 3000.0f, false, false },
+	{ "weapon_9mmAR",         WEAPONCLASS_AUTOMATIC,  70,   0.0f,  300.0f,  800.0f, true,  false, {}, s_mp5AltFire },
+	{ "weapon_mp5",           WEAPONCLASS_AUTOMATIC,  70,   0.0f,  300.0f,  800.0f, true,  false, {}, s_mp5AltFire },
 	{ "weapon_shotgun",       WEAPONCLASS_SHOTGUN,    75,   0.0f,  200.0f,  800.0f, true,  false, {}, s_shotgunAltFire },
 	{ "weapon_crossbow",      WEAPONCLASS_SNIPER,     60,   0.0f, 1000.0f, 4000.0f, false, true  },
 	{ "weapon_rpg",           WEAPONCLASS_EXPLOSIVE,  65, 300.0f,  800.0f, 3000.0f, false, false },
-	{ "weapon_gauss",         WEAPONCLASS_AUTOMATIC,  80,   0.0f,  600.0f, 3000.0f, true,  false, s_gaussCharge, {}, 2 },
-	{ "weapon_egon",          WEAPONCLASS_AUTOMATIC,  85,   0.0f,  300.0f, 1000.0f, true,  false },
+	{ "weapon_gauss",         WEAPONCLASS_AUTOMATIC,  90,   0.0f,  600.0f, 3000.0f, true,  false, s_gaussCharge, {}, 2 },
+	{ "weapon_egon",          WEAPONCLASS_AUTOMATIC,  78,   0.0f,  300.0f, 1000.0f, true,  false },
 	{ "weapon_hornetgun",     WEAPONCLASS_AUTOMATIC,  50,   0.0f,  400.0f, 1500.0f, true,  true  },
 	{ "weapon_handgrenade",   WEAPONCLASS_GRENADE,     5, 300.0f,  500.0f,  900.0f, false, true  },
 	{ "weapon_satchel",       WEAPONCLASS_TRAP,        0,   0.0f,    0.0f,    0.0f, false, true  },
