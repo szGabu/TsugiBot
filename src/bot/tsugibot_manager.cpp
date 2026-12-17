@@ -6,6 +6,7 @@
 #include "nav/nav_all.h"
 #include "bot/tsugibot.h"
 #include "bot/tsugibot_manager.h"
+#include "bot/monster_awareness.h"
 #include "bot/player_appearance.h"
 
 CTsugiBotManager *g_pTsugiBotManager = nullptr;
@@ -129,6 +130,7 @@ void CTsugiBotManager::ServerActivate()
 	PlayerAppearance_Reset();
 
 	UpdateGameKind();
+	Monsters_ServerActivate();
 
 	LoadNavigationMap();
 
@@ -139,6 +141,7 @@ void CTsugiBotManager::ServerDeactivate()
 {
 	m_bServerActive = false;
 	m_generator.Abort();
+	Monsters_ServerDeactivate();
 
 	// the bots are rebuilt from scratch on the next map (fake clients that
 	// survive the level change are picked up again in StartFrame)
@@ -324,9 +327,13 @@ static edict_t *ResolveAttacker(edict_t *pInflictor)
 	if (pInflictor->v.flags & (FL_CLIENT | FL_FAKECLIENT))
 		return pInflictor;
 
+	// a monster's bite, claw or gun
+	if (IsMonsterEdict(pInflictor))
+		return pInflictor;
+
 	// projectiles, grenades and the like remember who fired them
 	edict_t *pOwner = pInflictor->v.owner;
-	if (!FNullEnt(pOwner) && (pOwner->v.flags & (FL_CLIENT | FL_FAKECLIENT)))
+	if (!FNullEnt(pOwner) && ((pOwner->v.flags & (FL_CLIENT | FL_FAKECLIENT)) || IsMonsterEdict(pOwner)))
 		return pOwner;
 
 	return nullptr;
@@ -359,6 +366,18 @@ void CTsugiBotManager::OnEmitSound(edict_t *pEntity, const char *sample, float v
 			else
 				OnEvent(EVENT_WEAPON_FIRED, pEntity);
 		}
+
+		return;
+	}
+
+	// monsters: gunfire and attacks are loud, the rest (alert, idle, pain) less so
+	if (IsMonsterAlive(pEntity))
+	{
+		if (!Q_strnicmp(sample, "weapons/", 8) || Q_strstr(sample, "fire") || Q_strstr(sample, "shot") ||
+			Q_strstr(sample, "shoot") || Q_strstr(sample, "mgun") || Q_strstr(sample, "attack"))
+			OnEvent(EVENT_MONSTER_FIRED, pEntity);
+		else if (volume >= 0.5f)
+			OnEvent(EVENT_MONSTER_NOISE, pEntity);
 
 		return;
 	}
@@ -470,6 +489,10 @@ void CTsugiBotManager::UpdatePlayerTracking()
 				float damage = track->lastHealth - pPlayer->v.health;
 				edict_t *pAttacker = ResolveAttacker(pPlayer->v.dmg_inflictor);
 
+				// a monster that hurts a player is hostile
+				if (IsMonsterEdict(pAttacker))
+					Monsters_OnPlayerHurt(pAttacker, pPlayer);
+
 				if (pBot)
 					pBot->OnTakeDamage(pAttacker, damage);
 
@@ -543,6 +566,7 @@ void CTsugiBotManager::StartFrame()
 		m_bots[i] = pBot;
 	}
 
+	Monsters_Update();
 	UpdatePlayerTracking();
 
 	MonitorBotCVars();
@@ -883,13 +907,16 @@ void CTsugiBotManager::ServerCommand(const char *pcmd)
 
 	if (FStrEq(pcmd, "tsugibot_about"))
 	{
-		char buffer[400];
+		char buffer[600];
 		Q_snprintf(buffer, sizeof(buffer),
 			"\n--------------------------------------------------------------------------\n"
 			"TsugiBot %s - Metamod-P bot plugin\n"
 			"AI ported from the ReGameDLL_CS bot (originally by Michael S. Booth,\n"
-			"Turtle Rock Studios)\n"
-			"--------------------------------------------------------------------------\n\n", TSUGIBOT_VERSION);
+			"Turtle Rock Studios)\n\n"
+			"Loaded as: %s\n"
+			"Monster relationships: %s\n"
+			"--------------------------------------------------------------------------\n\n",
+			TSUGIBOT_VERSION, Plugin_LoadModeName(), Monsters_RelationshipSource());
 
 		CONSOLE_ECHO(buffer);
 	}

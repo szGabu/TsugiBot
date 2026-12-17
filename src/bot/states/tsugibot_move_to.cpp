@@ -56,7 +56,7 @@ void MoveToState::OnUpdate(CTsugiBot *me)
 	{
 		// TODO: Account for reaction time so we take some time to realized the enemy is dead
 		edict_t *pVictim = me->GetTaskEntity();
-		if (!pVictim || !IsPlayerAlive(pVictim))
+		if (!pVictim || !IsCombatantAlive(pVictim))
 		{
 			me->PrintIfWatched("The enemy I was chasing was killed - giving up.\n");
 			me->Idle();
@@ -105,7 +105,7 @@ void MoveToState::OnUpdate(CTsugiBot *me)
 		if (me->GetTask() == CTsugiBot::MOVE_TO_LAST_KNOWN_ENEMY_POSITION)
 		{
 			edict_t *pVictim = me->GetTaskEntity();
-			if (pVictim && IsPlayerAlive(pVictim))
+			if (pVictim && IsCombatantAlive(pVictim))
 			{
 				// if we got here and haven't re-acquired the enemy, we lost him
 				me->PrintIfWatched("Lost my enemy\n");

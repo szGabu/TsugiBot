@@ -27,6 +27,9 @@ CBot::CBot()
 	m_strafeSpeed = 0.0f;
 	m_verticalSpeed = 0.0f;
 	m_buttonFlags = 0;
+	m_heldButtons = 0;
+	m_blockedButtons = 0;
+	m_blockedButtonsUntil = 0.0f;
 	m_jumpTimestamp = 0.0f;
 	m_postureStackIndex = 0;
 	m_reloadTimestamp = 0.0f;
@@ -61,6 +64,9 @@ void CBot::Spawn()
 
 	// Command interface variable initialization
 	ResetCommand();
+	m_heldButtons = 0;
+	m_blockedButtons = 0;
+	m_blockedButtonsUntil = 0.0f;
 
 	// Allow derived classes to setup at spawn time
 	SpawnBot();
@@ -254,6 +260,12 @@ void CBot::SecondaryAttack()
 	m_buttonFlags |= IN_ATTACK2;
 }
 
+void CBot::BlockButtons(unsigned short buttons, float duration)
+{
+	m_blockedButtons = buttons;
+	m_blockedButtonsUntil = gpGlobals->time + duration;
+}
+
 void CBot::Reload()
 {
 	m_buttonFlags |= IN_RELOAD;
@@ -315,8 +327,10 @@ bool CBot::HasWeaponAmmo(const BotWeaponInfo *info) const
 	if (info->ammo1 < 0)
 		return true;
 
+	// -1 = infinite. Some weapons need more than one round to fire at all
+	// (the gauss primary takes 2): with less they only click.
 	int total = TheBotWeapons.GetTotalAmmo(m_index, info);
-	return total != 0;
+	return total < 0 || total >= Q_max(info->ammoPerShot, 1);
 }
 
 // Return true if active weapon has no ammo at all
@@ -365,7 +379,14 @@ void CBot::ExecuteCommand()
 	// msec for this tick, chosen by UpdateFrameTiming()
 	const unsigned char adjustedMSec = m_msecVal;
 
+	// a held button must never keep a dead bot from respawning
 	unsigned short buttons = m_buttonFlags;
+	if (IsAlive())
+		buttons |= m_heldButtons;
+
+	if (gpGlobals->time < m_blockedButtonsUntil)
+		buttons &= ~m_blockedButtons;
+
 	if (IsCrouching())
 		buttons |= IN_DUCK;
 
@@ -444,7 +465,11 @@ bool CBot::IsEnemy(edict_t *pEntity) const
 	if (!pEntity)
 		return false;
 
-	// only Players (real and AI) can be enemies
+	// monsters: hostile ones are enemies (see monster_awareness.h)
+	if (IsMonsterEdict(pEntity))
+		return Monster_IsHostile(pEntity, m_pEdict);
+
+	// otherwise only Players (real and AI) can be enemies
 	if (!(pEntity->v.flags & (FL_CLIENT | FL_FAKECLIENT)))
 		return false;
 
@@ -475,6 +500,13 @@ int CBot::GetEnemiesRemaining() const
 			continue;
 
 		count++;
+	}
+
+	// and the monsters we know are after us
+	for (int i = 0; i < Monsters_Count(); i++)
+	{
+		if (Monster_IsHostile(Monsters_Get(i), m_pEdict, false))
+			count++;
 	}
 
 	return count;

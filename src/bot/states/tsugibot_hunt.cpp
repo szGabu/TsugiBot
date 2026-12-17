@@ -153,8 +153,8 @@ void HuntState::OnUpdate(CTsugiBot *me)
 		if (m_huntArea)
 		{
 			// create a new path to a far away area of the map
-			// if no complete path exists, ComputePath heads for the closest reachable
-			// area instead - mark the goal cleared now so the next pick is a different one
+			// unreachable areas (another floor with no way up, say) fail here, or end the
+			// path somewhere else - mark the goal cleared now so the next pick is a different one
 			if (!me->ComputePath(m_huntArea, nullptr, SAFEST_ROUTE) || me->GetPathEndArea() != m_huntArea)
 			{
 				me->PrintIfWatched("Hunt area is unreachable, skipping it\n");

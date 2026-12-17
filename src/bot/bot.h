@@ -9,6 +9,7 @@
 
 #include "bot/game_event.h"
 #include "bot/bot_weapons.h"
+#include "bot/monster_awareness.h"
 
 const float g_flBotCommandInterval = 1.0f / 30.0f;
 const float g_flBotFullThinkInterval = 1.0f / 10.0f;
@@ -110,6 +111,17 @@ public:
 	virtual void TogglePrimaryAttack();
 	virtual void SecondaryAttack();
 	virtual void Reload();
+
+	// Press buttons for this command, like PrimaryAttack() does for IN_ATTACK
+	void PressButtons(unsigned short buttons) { m_buttonFlags |= buttons; }
+
+	// Keep buttons down across commands until told otherwise (charging a
+	// weapon). Unlike the other buttons, ResetCommand() doesn't release them.
+	void HoldButtons(unsigned short buttons) { m_heldButtons = buttons; }
+	unsigned short GetHeldButtons() const { return m_heldButtons; }
+
+	// Keep buttons up for a while, whatever else asks for them
+	void BlockButtons(unsigned short buttons, float duration);
 
 	virtual void OnEvent(GameEventType event, edict_t *pEntity = nullptr, edict_t *pOther = nullptr) {}
 
@@ -221,6 +233,9 @@ private:
 
 	// bitfield of movement buttons
 	unsigned short m_buttonFlags;
+	unsigned short m_heldButtons;		// see HoldButtons()
+	unsigned short m_blockedButtons;	// see BlockButtons()
+	float m_blockedButtonsUntil;
 	float m_jumpTimestamp;
 
 	struct PostureContext
@@ -306,7 +321,7 @@ inline void CBot::PopPostureContext()
 inline bool CBot::IsPlayerFacingMe(edict_t *pOther) const
 {
 	Vector toOther = pOther->v.origin - pev->origin;
-	UTIL_MakeVectors(pOther->v.v_angle + pOther->v.punchangle);
+	UTIL_MakeVectors(CombatantFacingAngles(pOther));
 	Vector otherDir = gpGlobals->v_forward;
 
 	if (otherDir.x * toOther.x + otherDir.y * toOther.y < 0.0f)
@@ -320,7 +335,7 @@ inline bool CBot::IsPlayerLookingAtMe(edict_t *pOther) const
 	Vector toOther = pOther->v.origin - pev->origin;
 	toOther.NormalizeInPlace();
 
-	UTIL_MakeVectors(pOther->v.v_angle + pOther->v.punchangle);
+	UTIL_MakeVectors(CombatantFacingAngles(pOther));
 	Vector otherDir = gpGlobals->v_forward;
 
 	// other player must be pointing nearly right at us to be "looking at" us

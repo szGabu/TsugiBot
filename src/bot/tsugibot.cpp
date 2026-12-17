@@ -146,7 +146,10 @@ bool IsIntersectingBox(const Vector &start, const Vector &end, const Vector &box
 // NOTE: We dont want to directly call Attack() here, or the bots will have super-human reaction times when injured
 void CTsugiBot::OnTakeDamage(edict_t *pAttacker, float flDamage)
 {
-	if (!pAttacker || pAttacker == edict() || !(pAttacker->v.flags & FL_CLIENT))
+	if (!pAttacker || pAttacker == edict())
+		return;
+
+	if (!(pAttacker->v.flags & FL_CLIENT) && !IsMonsterEdict(pAttacker))
 		return;
 
 	if (!IsEnemy(pAttacker))
@@ -204,6 +207,7 @@ void CTsugiBot::OnKilled(edict_t *pKiller)
 	IncreaseDangerNearby(NavTeamIndex(GetTeam()), deathDanger, m_lastKnownArea, &pev->origin, deathDangerRadius);
 
 	StopAttacking();
+	StopChargingWeapon();
 	DestroyPath();
 	ClearMovement();
 }
@@ -441,7 +445,7 @@ void CTsugiBot::Panic(edict_t *pEnemy)
 // Return last enemy that hurt us
 edict_t *CTsugiBot::GetAttacker() const
 {
-	if (m_attacker && IsPlayerAlive(m_attacker))
+	if (m_attacker && IsCombatantAlive(m_attacker))
 		return m_attacker;
 
 	return nullptr;

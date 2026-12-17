@@ -23,6 +23,10 @@ void CTsugiBot::FireWeaponAtEnemy()
 
 	const BotWeaponInfo *weapon = GetActiveWeapon();
 
+	// a charge in progress is aimed and released by UpdateChargedFire()
+	if (IsChargingWeapon())
+		return;
+
 	if (IsUsingSniperRifle())
 	{
 		// if we're using a sniper rifle, don't fire until we are standing still, are zoomed in, and not rapidly moving our view
@@ -39,29 +43,19 @@ void CTsugiBot::FireWeaponAtEnemy()
 			&& IsEnemyVisible())
 		{
 			// we have a clear shot - pull trigger if we are aiming at enemy
-			Vector2D toAimSpot = (m_aimSpot - pev->origin).Make2D();
-			float rangeToEnemy = toAimSpot.NormalizeInPlace();
-
-			const real_t halfPI = (M_PI / 180.0f);
-			real_t yaw = pev->v_angle[YAW] * halfPI;
-
-			Vector2D dir(Q_cos(yaw), Q_sin(yaw));
-			real_t onTarget = DotProduct(toAimSpot, dir);
+			float rangeToEnemy = (m_aimSpot - pev->origin).Length2D();
 
 			// aim more precisely with a sniper rifle
 			// because rifles' bullets spray, dont have to be very precise
-			const real_t halfSize = (IsUsingSniperRifle()) ? HalfHumanWidth : 2.0f * HalfHumanWidth;
+			const float halfSize = (IsUsingSniperRifle()) ? HalfHumanWidth : 2.0f * HalfHumanWidth;
 
-			// aiming tolerance depends on how close the target is - closer targets subtend larger angles
-			real_t aimTolerance = Q_cos(Q_atan(halfSize / Q_max(rangeToEnemy, 1.0f)));
-
-			if (onTarget > aimTolerance)
+			if (IsAimOnTarget(m_aimSpot, halfSize))
 			{
 				bool doAttack = true;
 
 				// don't fire if a teammate is blocking our line of fire: with friendly
 				// fire we'd hurt him, without it we'd waste the shot
-				if (GetTeam() != 0 && IsFriendInLineOfFire())
+				if (IsFriendInLineOfFire())
 					doAttack = false;
 
 				// never fire a splash damage weapon at point blank range
@@ -81,12 +75,18 @@ void CTsugiBot::FireWeaponAtEnemy()
 						{
 							// since we've given ourselves away - run!
 							ForceRun(5.0f);
-							PrimaryAttack();
+							AttackWith(weapon, rangeToEnemy);
 						}
+					}
+					else if (ShouldChargeWeapon(weapon, rangeToEnemy))
+					{
+						// hold the charge button: UpdateChargedFire() lets go when the shot is ready
+						StartChargingWeapon(weapon);
+						return;
 					}
 					else
 					{
-						PrimaryAttack();
+						AttackWith(weapon, rangeToEnemy);
 					}
 				}
 
@@ -142,6 +142,290 @@ void CTsugiBot::FireWeaponAtEnemy()
 			}
 		}
 	}
+}
+
+// Is our view pointing at the given spot? Only the yaw is checked, as
+// CSBot always did. halfSize is the half width of what we are aiming at.
+bool CTsugiBot::IsAimOnTarget(const Vector &spot, float halfSize) const
+{
+	Vector2D toAimSpot = (spot - pev->origin).Make2D();
+	float range = toAimSpot.NormalizeInPlace();
+
+	const real_t degToRad = (M_PI / 180.0f);
+	real_t yaw = pev->v_angle[YAW] * degToRad;
+
+	Vector2D dir(Q_cos(yaw), Q_sin(yaw));
+	real_t onTarget = DotProduct(toAimSpot, dir);
+
+	// aiming tolerance depends on how close the target is - closer targets subtend larger angles
+	real_t aimTolerance = Q_cos(Q_atan(halfSize / Q_max(range, 1.0f)));
+
+	return onTarget > aimTolerance;
+}
+
+// ---------------------------------------------------------------------------
+// Other fire modes. Weapons with a BotWeaponAltFire (glock rapid fire, MP5
+// grenades, shotgun double barrel) switch to it when the range is right.
+// ---------------------------------------------------------------------------
+
+static float GetProjectileDrop(const BotWeaponInfo *weapon, float range);
+
+bool CTsugiBot::ShouldUseAltFire(const BotWeaponInfo *weapon, float rangeToEnemy) const
+{
+	if (!weapon || !weapon->altFire.IsValid())
+		return false;
+
+	const BotWeaponAltFire &alt = weapon->altFire;
+	if (rangeToEnemy < alt.minRange || rangeToEnemy > alt.maxRange)
+		return false;
+
+	const BotWeaponState *ws = GetWeaponState();
+	if (!ws)
+		return false;
+
+	// not enough rounds in the clip (pressing it anyway starts a reload)
+	if (alt.minClip > 0 && ws->activeId == weapon->id && ws->clip >= 0 && ws->clip < alt.minClip)
+		return false;
+
+	// nothing to launch
+	if (alt.usesAmmo2)
+	{
+		if (weapon->ammo2 < 0 || weapon->ammo2 >= MAX_BOT_AMMO_SLOTS || ws->ammo[weapon->ammo2] <= 0)
+			return false;
+	}
+
+	if (alt.projectileSpeed > 0.0f)
+	{
+		// launchers don't fire underwater
+		if (pev->waterlevel == 3)
+			return false;
+
+		// only with a clear line to our enemy: a lob can't find them round a corner
+		if (!IsEnemyVisible() || !m_enemy.IsValid())
+			return false;
+
+		// a low ceiling or a ledge on the way up would catch our own grenade
+		if (alt.minRange > 0.0f)
+		{
+			const Vector src = GetEyePosition();
+			Vector arc = CombatantCenter(m_enemy) - src;
+			arc.z += GetProjectileDrop(weapon, rangeToEnemy);
+
+			TraceResult result;
+			UTIL_TraceLine(src, src + arc.Normalize() * alt.minRange, ignore_monsters, ignore_glass, ENT(pev), &result);
+			if (result.flFraction < 1.0f)
+				return false;
+		}
+	}
+
+	return true;
+}
+
+void CTsugiBot::AttackWith(const BotWeaponInfo *weapon, float rangeToEnemy)
+{
+	if (ShouldUseAltFire(weapon, rangeToEnemy))
+	{
+		// the weapon fires the other mode whenever it's ready, and the primary
+		// in between where the cooldowns allow it
+		PressButtons(weapon->altFire.button);
+	}
+
+	PrimaryAttack();
+}
+
+float CTsugiBot::GetProjectileLift(const BotWeaponInfo *weapon, float rangeToEnemy) const
+{
+	if (!weapon || weapon->altFire.projectileSpeed <= 0.0f)
+		return 0.0f;
+
+	if (!ShouldUseAltFire(weapon, rangeToEnemy))
+		return 0.0f;
+
+	return GetProjectileDrop(weapon, rangeToEnemy);
+}
+
+// How far a lobbed alt fire projectile drops over the given range
+static float GetProjectileDrop(const BotWeaponInfo *weapon, float range)
+{
+	float gravity = CVAR_GET_FLOAT("sv_gravity");
+	if (gravity <= 0.0f)
+		gravity = 800.0f;
+
+	gravity *= weapon->altFire.projectileGravity;
+
+	// how far it drops on the way (flat trajectory approximation)
+	const float flightTime = range / weapon->altFire.projectileSpeed;
+	return 0.5f * gravity * flightTime * flightTime;
+}
+
+// ---------------------------------------------------------------------------
+// Charged fire. Weapons with a BotWeaponCharge (the HL gauss) fire a strong
+// shot when their charge button is held and then let go. The bot holds the
+// button until the weapon is fully charged and the enemy is in its sights,
+// and never past the weapon's safe hold time.
+// ---------------------------------------------------------------------------
+
+// Charge this shot, or tap the primary fire?
+bool CTsugiBot::ShouldChargeWeapon(const BotWeaponInfo *weapon, float rangeToEnemy) const
+{
+	if (!weapon || !weapon->charge.IsValid())
+		return false;
+
+	const BotWeaponCharge &charge = weapon->charge;
+
+	// up close, quick shots: no time to charge, and the blast can hurt us
+	if (rangeToEnemy < charge.minRange)
+		return false;
+
+	// charging underwater fizzles
+	if (pev->waterlevel == 3)
+		return false;
+
+	// not enough ammo for a full charge: make what's left count
+	int ammo = TheBotWeapons.GetTotalAmmo(m_index, weapon);
+	if (ammo >= 0 && ammo < charge.minAmmo)
+		return false;
+
+	return true;
+}
+
+void CTsugiBot::StartChargingWeapon(const BotWeaponInfo *weapon)
+{
+	StopRapidFire();
+	ClearPrimaryAttack();
+
+	HoldButtons(weapon->charge.button);
+	m_chargeStartTime = gpGlobals->time;
+	m_chargeWeaponId = weapon->id;
+	m_isChargeWallShot = false;
+
+	PrintIfWatched("Charging %s\n", weapon->name);
+}
+
+void CTsugiBot::StopChargingWeapon()
+{
+	HoldButtons(0);
+	m_chargeStartTime = 0.0f;
+	m_chargeWeaponId = 0;
+	m_isChargeWallShot = false;
+}
+
+void CTsugiBot::ReleaseChargedWeapon()
+{
+	PrintIfWatched("Releasing charge after %3.1fs%s\n", gpGlobals->time - m_chargeStartTime, m_isChargeWallShot ? " (through the wall)" : "");
+
+	StopChargingWeapon();
+
+	// The weapon fires when no fire button is down. Keep them all up until it
+	// has: a primary fire press now would fire a weak shot and waste the charge.
+	BlockButtons(IN_ATTACK | IN_ATTACK2, 0.3f);
+
+	m_fireWeaponTimestamp = gpGlobals->time + RANDOM_FLOAT(0.3f, 0.6f);
+}
+
+// Hold, aim and release a charging weapon. Invoked every Upkeep.
+void CTsugiBot::UpdateChargedFire()
+{
+	m_isChargeWallShot = false;
+
+	if (!IsChargingWeapon())
+		return;
+
+	// we switched weapons (holstering drops the charge) or died
+	const BotWeaponInfo *weapon = GetActiveWeapon();
+	if (!IsAlive() || !weapon || weapon->id != m_chargeWeaponId || !weapon->charge.IsValid())
+	{
+		StopChargingWeapon();
+		return;
+	}
+
+	// out of ammo: the weapon fires the charge by itself. Underwater it fizzles.
+	if (TheBotWeapons.GetTotalAmmo(m_index, weapon) == 0 || pev->waterlevel == 3)
+	{
+		StopChargingWeapon();
+		return;
+	}
+
+	const BotWeaponCharge &charge = weapon->charge;
+	const float held = gpGlobals->time - m_chargeStartTime;
+
+	// never hold the charge long enough to hurt ourselves
+	if (held >= charge.maxHoldTime)
+	{
+		ReleaseChargedWeapon();
+		return;
+	}
+
+	// keep charging until full (with a little margin over the game's own timer)
+	const float chargeMargin = 0.1f;
+	if (held < charge.GetFullChargeTime() + chargeMargin)
+		return;
+
+	// fully charged: keep holding until there's someone to shoot
+	edict_t *pEnemy = GetEnemy();
+	if (!pEnemy || !IsCombatantAlive(pEnemy))
+		return;
+
+	Vector target;
+	if (IsEnemyVisible())
+	{
+		target = m_aimSpot;
+	}
+	else
+	{
+		// they just ducked behind a wall: shoot through it if it's thin enough
+		const float wallShotMemory = 2.5f;
+		if (charge.maxWallThickness <= 0.0f || GetTimeSinceLastSawEnemy() > wallShotMemory)
+			return;
+
+		if (!CanShootThroughWall(CombatantCenter(pEnemy), charge.maxWallThickness))
+			return;
+
+		m_isChargeWallShot = true;
+		target = CombatantCenter(pEnemy);
+	}
+
+	if (!IsAimOnTarget(target, HalfHumanWidth))
+		return;
+
+	if (IsFriendInLineOfFire())
+		return;
+
+	ReleaseChargedWeapon();
+}
+
+// Would a shot at the target go through a wall no thicker than maxThickness?
+// Mirrors how the HL gauss punches through: a beam that hits the wall at a
+// glancing angle bounces off instead, and it only gets through one wall.
+bool CTsugiBot::CanShootThroughWall(const Vector &target, float maxThickness)
+{
+	const Vector src = GetEyePosition();
+	Vector dir = target - src;
+	if (dir.Length() < 1.0f)
+		return false;
+
+	dir = dir.Normalize();
+
+	// where the beam goes in
+	TraceResult entry;
+	UTIL_TraceLine(src, target, ignore_monsters, ignore_glass, edict(), &entry);
+	if (entry.flFraction >= 1.0f || entry.fStartSolid)
+		return false;	// no wall in the way, or we are inside one
+
+	// a glancing hit bounces off (more than 60 degrees from the wall's normal)
+	if (-DotProduct(entry.vecPlaneNormal, dir) < 0.5f)
+		return false;
+
+	// where it comes out: the first surface seen from the target's side. With
+	// more than one wall in the way this measures them all and the gap between,
+	// so the shot is only taken when it really is a single thin wall.
+	TraceResult exit;
+	UTIL_TraceLine(target, entry.vecEndPos, ignore_monsters, ignore_glass, edict(), &exit);
+	if (exit.fStartSolid || exit.flFraction >= 1.0f)
+		return false;	// the target is inside the wall, or the traces disagree
+
+	const float thickness = (exit.vecEndPos - entry.vecEndPos).Length();
+	return thickness <= maxThickness;
 }
 
 // Set the current aim offset using given accuracy (1.0 = perfect aim, 0.0f = terrible aim)
@@ -453,6 +737,10 @@ void CTsugiBot::EquipBestWeapon(bool mustEquip)
 	if (!mustEquip && m_equipTimer.HasStarted() && m_equipTimer.GetElapsedTime() < minEquipInterval)
 		return;
 
+	// switching weapons would throw our charge away
+	if (!mustEquip && IsChargingWeapon())
+		return;
+
 	float enemyRange = -1.0f;
 	if (m_enemy.IsValid())
 		enemyRange = (m_enemy->v.origin - pev->origin).Length();
@@ -651,10 +939,6 @@ void CTsugiBot::ReloadCheck()
 // TODO: Check more rays for safety.
 bool CTsugiBot::IsFriendInLineOfFire()
 {
-	// in free for all there are no friends
-	if (GetTeam() == 0)
-		return false;
-
 	UTIL_MakeVectors(pev->punchangle + pev->v_angle);
 
 	// compute the unit vector along our view
@@ -664,6 +948,37 @@ bool CTsugiBot::IsFriendInLineOfFire()
 	// trace the bullet's path
 	TraceResult result;
 	UTIL_TraceLine(GetEyePosition(), target + 10000.0f * aimDir, dont_ignore_monsters, ignore_glass, edict(), &result);
+
+	// don't shoot the scientist standing in front of the alien, nor the one
+	// just behind it: misses and spread fly on past the target
+	if (result.pHit && IsMonsterEdict(result.pHit) && Monster_GetDisposition(result.pHit, edict(), false) == MONSTER_FRIENDLY)
+		return true;
+
+	for (int i = 0; i < Monsters_Count(); i++)
+	{
+		edict_t *pMonster = Monsters_Get(i);
+		Vector toMonster = BodyCenter(pMonster) - target;
+		float along = DotProduct(toMonster, aimDir);
+		if (along <= 0.0f)
+			continue;
+
+		// closer than the first wall along our aim
+		if (along > (result.vecEndPos - target).Length() + 64.0f && !IsMonsterEdict(result.pHit))
+			continue;
+
+		float offLine = (toMonster - aimDir * along).Length();
+		Vector size = pMonster->v.absmax - pMonster->v.absmin;
+		float clearance = 0.25f * (size.x + size.y) + 8.0f + 0.05f * along;
+		if (offLine > clearance)
+			continue;
+
+		if (Monster_GetDisposition(pMonster, edict(), false) == MONSTER_FRIENDLY)
+			return true;
+	}
+
+	// in free for all there are no friends
+	if (GetTeam() == 0)
+		return false;
 
 	if (result.pHit && (result.pHit->v.flags & FL_CLIENT) && IsPlayerAlive(result.pHit))
 	{

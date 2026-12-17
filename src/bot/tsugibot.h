@@ -219,7 +219,7 @@ public:
 	virtual void OnExit(CTsugiBot *me);
 	virtual const char *GetName() const { return "Scavenge"; }
 
-	edict_t *FindTarget(CTsugiBot *me, float minScore);		// most worthwhile thing to collect nearby, or nullptr
+	edict_t *FindTarget(CTsugiBot *me, float minScore);		// most worthwhile thing in sight to collect, or nullptr
 
 private:
 	float GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger);
@@ -277,6 +277,7 @@ public:
 	#define CHECK_FOV true
 	virtual bool IsVisible(const Vector *pos, bool testFOV = false) const;										// return true if we can see the point
 	virtual bool IsVisible(edict_t *pPlayer, bool testFOV = false, unsigned char *visParts = nullptr) const;	// return true if we can see any part of the player
+	bool IsMonsterVisible(edict_t *pMonster, bool testFOV, unsigned char *visParts) const;
 
 	virtual bool IsEnemyPartVisible(VisiblePartType part) const;			// if enemy is visible, return the part we see for our current enemy
 
@@ -310,6 +311,7 @@ public:
 
 	void Attack(edict_t *victim);
 	void FireWeaponAtEnemy();							// fire our active weapon towards our current enemy
+	bool IsChargingWeapon() const { return m_chargeStartTime > 0.0f; }	// are we holding a weapon's charge button
 	void StopAttacking();
 	bool IsAttacking() const;							// returns true if bot is currently engaging a target
 
@@ -792,6 +794,24 @@ private:
 	void ReloadCheck();						// reload our weapon if we must
 	float m_fireWeaponTimestamp;
 
+	// charged fire (see BotWeaponCharge)
+	bool ShouldChargeWeapon(const BotWeaponInfo *weapon, float rangeToEnemy) const;	// charge this shot instead of a quick one
+	void StartChargingWeapon(const BotWeaponInfo *weapon);
+	void ReleaseChargedWeapon();				// let go of the charge button: the weapon fires
+	void StopChargingWeapon();					// forget the charge (the game already dropped or fired it)
+	void UpdateChargedFire();					// hold, aim and release a charge, invoked every Upkeep
+	bool CanShootThroughWall(const Vector &target, float maxThickness);
+	bool IsAimOnTarget(const Vector &spot, float halfSize) const;	// is our view (yaw) on the given spot
+
+	// other fire modes (see BotWeaponAltFire)
+	bool ShouldUseAltFire(const BotWeaponInfo *weapon, float rangeToEnemy) const;	// would the other mode beat the primary fire here
+	void AttackWith(const BotWeaponInfo *weapon, float rangeToEnemy);				// pull the right trigger for this range
+	float GetProjectileLift(const BotWeaponInfo *weapon, float rangeToEnemy) const;	// how far above the target to aim a lobbed shot, 0 = not lobbing
+
+	float m_chargeStartTime;				// when we started holding the charge button, 0 = not charging
+	int m_chargeWeaponId;					// the weapon we are charging
+	bool m_isChargeWallShot;				// we're about to fire our charge at an enemy behind a wall
+
 	bool m_isEnemySniperVisible;			// do we see an enemy sniper right now
 	CountdownTimer m_sawEnemySniperTimer;	// tracking time since saw enemy sniper
 
@@ -1201,7 +1221,7 @@ inline bool CTsugiBot::IsAwareOfEnemyDeath() const
 	if (!m_enemy.IsValid())
 		return true;
 
-	if (!IsPlayerAlive(m_enemy) && gpGlobals->time - GetEnemyDeathTimestamp() > (1.0f - GetProfile()->GetSkill()))
+	if (!IsCombatantAlive(m_enemy) && gpGlobals->time - GetEnemyDeathTimestamp() > (1.0f - GetProfile()->GetSkill()))
 		return true;
 
 	return false;

@@ -10,7 +10,7 @@
 #include "bot/tsugibot.h"
 #include "bot/tsugibot_manager.h"
 
-const float scavengeRange = 2000.0f;		// how far we look for items
+const float scavengeRange = 1200.0f;		// how far we look for items (only ones we can see)
 const float scavengeMinScore = 10.0f;		// below this (after distance falloff) an item isn't worth the trip
 const float scavengeIgnoreTime = 30.0f;		// how long a target we failed to collect is skipped
 const float scavengeMaxDuration = 60.0f;	// give up scavenging after this long
@@ -293,7 +293,26 @@ void ScavengeState::Ignore(const edict_t *pEntity)
 	m_ignored[slot].until = gpGlobals->time + scavengeIgnoreTime;
 }
 
-// Find the most worthwhile thing to collect, or nullptr
+// Can we see this item (or charger) from where we stand?
+static bool IsTargetVisible(const CTsugiBot *me, edict_t *pEntity)
+{
+	// items lie on the floor: aim a little above their origin.
+	// Chargers are brushes in a wall: the trace ends on the charger itself.
+	Vector pos = UTIL_ComputeOrigin(pEntity);
+	if (pEntity->v.solid != SOLID_BSP)
+		pos.z += 8.0f;
+
+	TraceResult result;
+	// glass blocks: an item behind a window is usually somewhere else entirely
+	UTIL_TraceLine(me->GetEyePosition(), pos, ignore_monsters, dont_ignore_glass, me->edict(), &result);
+
+	return result.flFraction == 1.0f || result.pHit == pEntity;
+}
+
+// Find the most worthwhile thing in sight to collect, or nullptr.
+// Out of sight items are never targeted: the bot doesn't know what it hasn't
+// seen (some are in places nobody can reach, like crossfire's secret room).
+// Hunting moves it around the map, and Hunt picks up what comes into view.
 edict_t *ScavengeState::FindTarget(CTsugiBot *me, float minScore)
 {
 	edict_t *best = nullptr;
@@ -317,7 +336,8 @@ edict_t *ScavengeState::FindTarget(CTsugiBot *me, float minScore)
 		if (!Q_strcmp(STRING(pEntity->v.classname), "item_battery"))
 			score += batteryPriority;
 
-		if (score > bestScore)
+		// the visibility trace is the expensive part: only for a would-be best
+		if (score > bestScore && IsTargetVisible(me, pEntity))
 		{
 			bestScore = score;
 			best = pEntity;

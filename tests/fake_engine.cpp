@@ -6,6 +6,12 @@
 // RunPlayerMove with simple sliding collision. Every player carries an MP5
 // style automatic weapon (id 4) and a crowbar (id 1); firing does hitscan
 // damage. Deaths send DeathMsg; a dead player respawns when it presses a button.
+//
+// "monsters" and "amxx" modes add FL_MONSTER entities that stand still, see
+// in a cone and claw players in reach. "amxx" loads the plugin the way AMX
+// Mod X does (AMXX_Query, Metamod attach, AMXX_Attach) and hands it a fake
+// gamedata, so the monsters' IRelationship() is called through their vtable.
+// "dual" loads two copies at once and checks that only one runs.
 
 #include <extdll.h>
 #include <meta_api.h>
@@ -16,6 +22,8 @@
 #include <map>
 #include <functional>
 #include <sys/stat.h>
+#include <stdarg.h>
+#include "../src/amxx/amxx_api.h"
 
 // ---------------------------------------------------------------------------
 // globals
@@ -62,8 +70,33 @@ struct PlayerState
 	float distanceMoved;
 	Vector lastPos;
 	int shotsFired, shotsHit;
+
+	// gauss ("gauss" mode), after dlls/gauss.cpp
+	int uranium;
+	int grenades;		// AR grenades ("altfire" mode)
+	int spawns;
+	int gaussInAttack;		// 0 idle, 1 spinning up, 2 charging
+	float gaussStartCharge, gaussIdle, gaussNextAmmoBurn, gaussAmmoStartCharge, nextAttack;
 };
 static PlayerState g_player[MAX_PLAYERS + 1];
+
+// Stand-in for CBaseEntity/CBaseMonster: the plugin finds Classify() and
+// IRelationship() through the vtable slots the fake gamedata gives it
+// (Itanium ABI, no virtual destructor: slot 0, 1, 2).
+static int g_irelationshipCalls = 0, g_classifyCalls = 0;
+
+class FakeEntity
+{
+public:
+	virtual void Spawn() {}
+	virtual int Classify() { g_classifyCalls++; return m_classify; }
+	virtual int IRelationship(FakeEntity *pTarget) { g_irelationshipCalls++; return pTarget ? m_relation : 0; }
+
+	int m_classify = 0;
+	int m_relation = 0;
+};
+
+static FakeEntity g_fakePlayerEntity[MAX_PLAYERS + 1];
 static int g_nextUserId = 1;
 static bool g_teamplay = false;
 static int g_teamHits = 0, g_enemyHits = 0;
@@ -90,6 +123,10 @@ static void BuildWorld()
 	g_world.push_back({ Vector(-1100, 1024, 0), Vector(1100, 1100, 256) });
 	// pillar
 	g_world.push_back({ Vector(-128, -128, 0), Vector(128, 128, 256) });
+	// second floor with no way up: a mezzanine over open floor in one corner,
+	// only reachable in the nav mesh through its own spawn seed
+	if (getenv("HARNESS_UPPER"))
+		g_world.push_back({ Vector(300, -1024, 120), Vector(1024, -300, 136) });
 	// sealed room (only reachable in the nav mesh through its own spawn seed)
 	if (getenv("HARNESS_ISLAND"))
 	{
@@ -98,6 +135,9 @@ static void BuildWorld()
 		g_world.push_back({ Vector(-400, -1000, 0), Vector(-384, -700, 256) });
 		g_world.push_back({ Vector(-116, -1000, 0), Vector(-100, -700, 256) });
 	}
+	// a thin wall the gauss can shoot through
+	if (getenv("HARNESS_THINWALL"))
+		g_world.push_back({ Vector(-500, -700, 0), Vector(-484, 0, 256) });
 	// wall segments
 	g_world.push_back({ Vector(-600, 300, 0), Vector(-560, 1024, 256) });
 	g_world.push_back({ Vector(560, -1024, 0), Vector(600, -300, 256) });
@@ -199,6 +239,15 @@ static void DoTrace(const Vector &start, const Vector &end, const Vector &hmins,
 			Vector mins, maxs;
 			PlayerBox(p, mins, maxs);
 			test(mins, maxs, p);
+		}
+
+		for (int i = MAX_PLAYERS + 1; i < g_numEdicts; i++)
+		{
+			edict_t *m = &g_edicts[i];
+			if (m == skip || m->free || !(m->v.flags & FL_MONSTER) || m->v.solid == SOLID_NOT)
+				continue;
+
+			test(m->v.absmin, m->v.absmax, m);
 		}
 	}
 
@@ -892,7 +941,21 @@ static void Console(const char *cmd)
 // ---------------------------------------------------------------------------
 // fake game DLL
 // ---------------------------------------------------------------------------
-static const int WEAPON_CROWBAR = 1, WEAPON_MP5 = 4;
+static const int WEAPON_CROWBAR = 1, WEAPON_GLOCK = 2, WEAPON_MP5 = 4, WEAPON_SHOTGUN = 5, WEAPON_GAUSS = 7;
+static const int AMMO_ARGRENADES = 4;
+static bool IsGun(int w) { return w == WEAPON_MP5 || w == WEAPON_GLOCK || w == WEAPON_SHOTGUN; }
+
+// "altfire" mode: each bot gets a glock, an MP5 with grenades or a shotgun
+static bool g_altMode = false;
+static int g_altUses[8], g_altEmpty = 0, g_altReloads = 0;
+static float g_altMin[8] = { 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 1e9f }, g_altMax[8];
+static const int AMMO_URANIUM = 3;
+static bool g_gaussMode = false;
+
+// gauss statistics
+static int g_gaussClicks = 0;	// primary fire with 1 cell: only clicks
+static int g_gaussCharged = 0, g_gaussPrimary = 0, g_gaussZaps = 0, g_gaussWasted = 0, g_gaussForced = 0;
+static float g_gaussMinHeld = 1e9f, g_gaussMaxHeld = 0.0f, g_gaussHeldSum = 0.0f;
 
 static void SendCurWeapon(int i)
 {
@@ -900,7 +963,15 @@ static void SendCurWeapon(int i)
 	E_MessageBegin(MSG_ONE, MSG_CURWEAPON, nullptr, &g_edicts[i]);
 	E_WriteByte(1);
 	E_WriteByte(ps.activeWeapon);
-	E_WriteByte(ps.activeWeapon == WEAPON_MP5 ? ps.clip : 255);
+	E_WriteByte(IsGun(ps.activeWeapon) ? ps.clip : 255);
+	E_MessageEnd();
+}
+
+static void SendUranium(int i)
+{
+	E_MessageBegin(MSG_ONE, MSG_AMMOX, nullptr, &g_edicts[i]);
+	E_WriteByte(AMMO_URANIUM);
+	E_WriteByte(g_player[i].uranium);
 	E_MessageEnd();
 }
 
@@ -917,13 +988,17 @@ static void SendWeaponList(int i)
 	struct { const char *name; int ammo1, max1, slot, pos, id; } list[] = {
 		{ "weapon_crowbar", -1, -1, 0, 0, WEAPON_CROWBAR },
 		{ "weapon_9mmAR", 2, 250, 2, 0, WEAPON_MP5 },
+		{ "weapon_9mmhandgun", 2, 250, 1, 0, WEAPON_GLOCK },
+		{ "weapon_shotgun", 2, 250, 2, 1, WEAPON_SHOTGUN },
+		{ "weapon_gauss", AMMO_URANIUM, 100, 3, 1, WEAPON_GAUSS },
 	};
 	for (auto &w : list)
 	{
 		E_MessageBegin(MSG_ONE, MSG_WEAPONLIST, nullptr, &g_edicts[i]);
 		E_WriteString(w.name);
 		E_WriteByte(w.ammo1); E_WriteByte(w.max1);
-		E_WriteByte(-1); E_WriteByte(-1);
+		bool grenades = g_altMode && w.id == WEAPON_MP5;
+		E_WriteByte(grenades ? AMMO_ARGRENADES : -1); E_WriteByte(grenades ? 10 : -1);
 		E_WriteByte(w.slot); E_WriteByte(w.pos); E_WriteByte(w.id); E_WriteByte(0);
 		E_MessageEnd();
 	}
@@ -1088,6 +1163,32 @@ static void SpawnPlayer(int i)
 		SendAmmo(i);
 	}
 	ps.lastPos = spot;
+	ps.gaussInAttack = 0;
+	ps.nextAttack = 0.0f;
+
+	if (g_altMode)
+	{
+		// one of the three alt fire weapons, by turns
+		static const int guns[3] = { WEAPON_GLOCK, WEAPON_MP5, WEAPON_SHOTGUN };
+		int gun = guns[(i + ps.spawns++) % 3];
+		e->v.weapons = (1 << WEAPON_CROWBAR) | (1 << gun);
+		ps.activeWeapon = gun;
+		ps.grenades = gun == WEAPON_MP5 ? 10 : 0;
+		E_MessageBegin(MSG_ONE, MSG_AMMOX, nullptr, e);
+		E_WriteByte(AMMO_ARGRENADES); E_WriteByte(ps.grenades);
+		E_MessageEnd();
+	}
+
+	if (g_gaussMode)
+	{
+		// a gauss and a crowbar
+		e->v.weapons = (1 << WEAPON_CROWBAR) | (1 << WEAPON_GAUSS);
+		ps.activeWeapon = WEAPON_GAUSS;
+		ps.clip = 0;
+		ps.ammo = 0;
+		ps.uranium = 41;	// odd, so bots end up with a single cell
+		SendUranium(i);
+	}
 
 	SendCurWeapon(i);
 	SendAmmo(i);
@@ -1098,6 +1199,7 @@ static qboolean Game_ClientConnect(edict_t *, const char *, const char *, char[1
 static void Game_ClientPutInServer(edict_t *e)
 {
 	int i = E_IndexOfEdict(e);
+	e->pvPrivateData = &g_fakePlayerEntity[i];	// the game's CBasePlayer
 	SendWeaponList(i);
 	SpawnPlayer(i);
 
@@ -1112,6 +1214,7 @@ static void Game_ClientDisconnect(edict_t *e)
 
 	int i = E_IndexOfEdict(e);
 	g_player[i].inUse = false;
+	e->pvPrivateData = nullptr;
 	e->v.flags = 0;
 	e->v.solid = SOLID_NOT;
 	e->v.netname = 0;
@@ -1124,6 +1227,14 @@ static void Game_ClientCommand(edict_t *e)
 	const char *cmd = E_Cmd_Argv(0);
 	if (!strcmp(cmd, "weapon_crowbar")) { g_player[i].activeWeapon = WEAPON_CROWBAR; SendCurWeapon(i); }
 	else if (!strcmp(cmd, "weapon_9mmAR")) { g_player[i].activeWeapon = WEAPON_MP5; SendCurWeapon(i); }
+	else if (!strcmp(cmd, "weapon_9mmhandgun") && (e->v.weapons & (1 << WEAPON_GLOCK))) { g_player[i].activeWeapon = WEAPON_GLOCK; SendCurWeapon(i); }
+	else if (!strcmp(cmd, "weapon_shotgun") && (e->v.weapons & (1 << WEAPON_SHOTGUN))) { g_player[i].activeWeapon = WEAPON_SHOTGUN; SendCurWeapon(i); }
+	else if (!strcmp(cmd, "weapon_gauss") && (e->v.weapons & (1 << WEAPON_GAUSS)))
+	{
+		g_player[i].activeWeapon = WEAPON_GAUSS;
+		g_player[i].gaussInAttack = 0;	// switching drops a charge
+		SendCurWeapon(i);
+	}
 }
 
 static void Game_ClientKill(edict_t *e) { e->v.health = 0; e->v.deadflag = DEAD_DEAD; }
@@ -1146,6 +1257,142 @@ static void Kill(int victim, int killer)
 	E_MessageEnd();
 }
 
+// ---------------------------------------------------------------------------
+// monsters ("monsters" and "amxx" modes)
+// ---------------------------------------------------------------------------
+
+
+struct FakeMonster
+{
+	const char *classname;
+	Vector origin;
+	float yaw;
+	bool attacks;		// claws players in reach
+	int relation;		// what IRelationship() answers ("amxx" mode)
+	bool mustSurvive;	// bots must never hit it
+	edict_t *edict;
+	FakeEntity *entity;
+	float respawnTime;
+	float nextAttack;
+	int hits, kills;
+};
+
+static std::vector<FakeMonster> g_monsters;
+static bool g_monsterMode = false;
+static bool g_amxxMode = false;
+static int g_monsterAttacks = 0;
+
+static void ReviveMonster(FakeMonster &m)
+{
+	edict_t *e = m.edict;
+	e->serialnumber++;	// a new monster, as a monstermaker would make
+	e->v.flags = FL_MONSTER;
+	e->v.health = 40;
+	e->v.max_health = 40;
+	e->v.deadflag = DEAD_NO;
+	e->v.takedamage = DAMAGE_AIM;
+	e->v.solid = SOLID_SLIDEBOX;
+	e->v.movetype = MOVETYPE_STEP;
+	e->v.effects = 0;
+	e->v.mins = Vector(-16, -16, 0);
+	e->v.maxs = Vector(16, 16, 64);
+	e->v.view_ofs = Vector(0, 0, 50);
+	e->v.angles = Vector(0, m.yaw, 0);
+	E_SetOrigin(e, m.origin);
+}
+
+static void SpawnMonster(const char *classname, const Vector &origin, float yaw, bool attacks, int relation, bool mustSurvive)
+{
+	FakeMonster m = {};
+	m.classname = classname;
+	m.origin = origin;
+	m.yaw = yaw;
+	m.attacks = attacks;
+	m.relation = relation;
+	m.mustSurvive = mustSurvive;
+	m.edict = E_CreateEntity();
+	m.edict->v.classname = E_AllocString(classname);
+	m.edict->v.pContainingEntity = m.edict;
+	m.entity = new FakeEntity;
+	m.entity->m_relation = relation;
+	m.edict->pvPrivateData = m.entity;
+	ReviveMonster(m);
+	g_monsters.push_back(m);
+}
+
+static FakeMonster *FindMonster(edict_t *e)
+{
+	for (FakeMonster &m : g_monsters)
+		if (m.edict == e)
+			return &m;
+	return nullptr;
+}
+
+static void Kill(int victim, int killer);
+
+// a player's shot reached a monster: true if it did
+static bool HitMonster(edict_t *pHit, int shooter, float dmg)
+{
+	FakeMonster *m = FindMonster(pHit);
+	if (!m || pHit->v.deadflag != DEAD_NO)
+		return false;
+
+	g_player[shooter].shotsHit++;
+	m->hits++;
+	pHit->v.health -= dmg;
+	pHit->v.dmg_inflictor = &g_edicts[shooter];
+
+	if (pHit->v.health <= 0)
+	{
+		m->kills++;
+		g_player[shooter].kills++;
+		pHit->v.deadflag = DEAD_DEAD;
+		pHit->v.solid = SOLID_NOT;
+		pHit->v.takedamage = DAMAGE_NO;
+		m->respawnTime = g_time + 5.0f;
+	}
+	return true;
+}
+
+static void UpdateMonsters()
+{
+	for (FakeMonster &m : g_monsters)
+	{
+		edict_t *e = m.edict;
+		if (e->v.deadflag != DEAD_NO)
+		{
+			if (g_time >= m.respawnTime)
+				ReviveMonster(m);
+			continue;
+		}
+
+		if (!m.attacks || g_time < m.nextAttack)
+			continue;
+
+		// claw the first player in reach in front of us
+		for (int i = 1; i <= MAX_PLAYERS; i++)
+		{
+			edict_t *p = &g_edicts[i];
+			if (!g_player[i].inUse || p->v.deadflag != DEAD_NO)
+				continue;
+
+			Vector to = p->v.origin - (e->v.origin + Vector(0, 0, 36));
+			if (to.Length() > 120.0f)
+				continue;
+
+			m.nextAttack = g_time + 1.0f;
+			g_monsterAttacks++;
+			E_EmitSound(e, CHAN_VOICE, "zombie/claw_strike1.wav", 1.0f, ATTN_NORM, 0, 100);
+			p->v.health -= 10;
+			p->v.dmg_take += 10;
+			p->v.dmg_inflictor = e;
+			if (p->v.health <= 0)
+				Kill(i, 0);
+			break;
+		}
+	}
+}
+
 static void FireWeapon(int i)
 {
 	edict_t *e = &g_edicts[i];
@@ -1153,7 +1400,7 @@ static void FireWeapon(int i)
 	if (g_time < ps.nextFire)
 		return;
 
-	if (ps.activeWeapon == WEAPON_MP5)
+	if (IsGun(ps.activeWeapon))
 	{
 		if (ps.clip <= 0) return;
 		ps.clip--;
@@ -1166,15 +1413,18 @@ static void FireWeapon(int i)
 	}
 
 	ps.shotsFired++;
-	E_EmitSound(e, CHAN_WEAPON, ps.activeWeapon == WEAPON_MP5 ? "weapons/hks1.wav" : "weapons/cbar_miss1.wav", 1.0f, ATTN_NORM, 0, 100);
+	E_EmitSound(e, CHAN_WEAPON, IsGun(ps.activeWeapon) ? "weapons/hks1.wav" : "weapons/cbar_miss1.wav", 1.0f, ATTN_NORM, 0, 100);
 
 	E_MakeVectors(e->v.v_angle + e->v.punchangle);
 	Vector src = e->v.origin + e->v.view_ofs;
-	float range = ps.activeWeapon == WEAPON_MP5 ? 8192.0f : 48.0f;
+	float range = IsGun(ps.activeWeapon) ? 8192.0f : 48.0f;
 	// a bit of spread
 	Vector dir = g_globals.v_forward + g_globals.v_right * E_RandomFloat(-0.03f, 0.03f) + g_globals.v_up * E_RandomFloat(-0.03f, 0.03f);
 	TraceResult tr;
 	E_TraceLine(src, src + dir * range, 0, e, &tr);
+
+	if (tr.pHit && HitMonster(tr.pHit, i, IsGun(ps.activeWeapon) ? 8.0f : 10.0f))
+		return;
 
 	if (tr.pHit && tr.pHit != &g_edicts[0])
 	{
@@ -1188,12 +1438,185 @@ static void FireWeapon(int i)
 				return;
 			}
 			g_enemyHits++;
-			float dmg = ps.activeWeapon == WEAPON_MP5 ? 8.0f : 10.0f;
+			float dmg = IsGun(ps.activeWeapon) ? 8.0f : 10.0f;
 			tr.pHit->v.health -= dmg;
 			tr.pHit->v.dmg_take += dmg;
 			tr.pHit->v.dmg_inflictor = e;
 			if (tr.pHit->v.health <= 0)
 				Kill(v, i);
+		}
+	}
+}
+
+// secondary fire of the glock, MP5 and shotgun ("altfire" mode)
+static void AltFire(int i)
+{
+	edict_t *e = &g_edicts[i];
+	PlayerState &ps = g_player[i];
+	if (g_time < ps.nextFire)
+		return;
+
+	// range to the nearest enemy (one we just killed counts: the button is
+	// still down for a moment after the kill)
+	float range = 1e9f;
+	for (int j = 1; j <= MAX_PLAYERS; j++)
+	{
+		if (j == i || !g_player[j].inUse) continue;
+		if (g_edicts[j].v.deadflag != DEAD_NO && g_time - g_player[j].deathTime > 0.5f) continue;
+		range = std::min(range, (g_edicts[j].v.origin - e->v.origin).Length());
+	}
+
+	int w = ps.activeWeapon;
+	if (w == WEAPON_MP5)
+	{
+		if (ps.grenades <= 0) { g_altEmpty++; ps.nextFire = g_time + 0.15f; return; }
+		ps.grenades--;
+		E_MessageBegin(MSG_ONE, MSG_AMMOX, nullptr, e);
+		E_WriteByte(AMMO_ARGRENADES); E_WriteByte(ps.grenades);
+		E_MessageEnd();
+		ps.nextFire = g_time + 1.0f;
+	}
+	else if (w == WEAPON_SHOTGUN)
+	{
+		if (ps.clip <= 1) { g_altReloads++; ps.nextFire = g_time + 0.5f; return; }	// HL starts a reload
+		ps.clip--;
+		FireWeapon(i);
+		ps.nextFire = g_time + 1.5f;
+	}
+	else
+	{
+		FireWeapon(i);
+		ps.nextFire = g_time + 0.2f;
+	}
+
+	g_altUses[w]++;
+	g_altMin[w] = std::min(g_altMin[w], range);
+	g_altMax[w] = std::max(g_altMax[w], range);
+}
+
+// hitscan with fixed damage, used by the gauss
+static void GaussShot(int i, float dmg)
+{
+	edict_t *e = &g_edicts[i];
+	PlayerState &ps = g_player[i];
+	ps.shotsFired++;
+	E_MakeVectors(e->v.v_angle + e->v.punchangle);
+	Vector src = e->v.origin + e->v.view_ofs;
+	TraceResult tr;
+	E_TraceLine(src, src + g_globals.v_forward * 8192.0f, 0, e, &tr);
+	if (!tr.pHit || tr.pHit == &g_edicts[0])
+		return;
+	if (HitMonster(tr.pHit, i, dmg))
+		return;
+	int v = E_IndexOfEdict(tr.pHit);
+	if (v < 1 || v > MAX_PLAYERS || tr.pHit->v.deadflag != DEAD_NO)
+		return;
+	ps.shotsHit++;
+	if (g_teamplay && tr.pHit->v.team == e->v.team) { g_teamHits++; return; }
+	g_enemyHits++;
+	tr.pHit->v.health -= dmg;
+	tr.pHit->v.dmg_take += dmg;
+	tr.pHit->v.dmg_inflictor = e;
+	if (tr.pHit->v.health <= 0)
+		Kill(v, i);
+}
+
+// the charged shot (CGauss::StartFire), multiplayer timings
+static void GaussStartFire(int i, bool primary, bool forced = false)
+{
+	PlayerState &ps = g_player[i];
+	const float fullCharge = 1.5f;
+	float held = g_time - ps.gaussStartCharge;
+	float dmg = primary ? 20.0f : (held > fullCharge ? 200.0f : 200.0f * held / fullCharge);
+	if (!primary)
+	{
+		g_gaussCharged++;
+		g_gaussHeldSum += held;
+		if (!forced) g_gaussMinHeld = std::min(g_gaussMinHeld, held);
+		g_gaussMaxHeld = std::max(g_gaussMaxHeld, held);
+		if (g_verbose) printf("[harness] t=%.2f %s charged shot after %.2fs (%.0f dmg)\n", g_time, STRING(g_edicts[i].v.netname), held, dmg);
+	}
+	GaussShot(i, dmg);
+}
+
+// CBasePlayerWeapon::ItemPostFrame for the gauss
+static void GaussThink(int i, unsigned short buttons)
+{
+	edict_t *e = &g_edicts[i];
+	PlayerState &ps = g_player[i];
+	if (g_time < ps.nextAttack)
+		return;
+
+	if (buttons & IN_ATTACK2)
+	{
+		// CGauss::SecondaryAttack
+		if (ps.gaussInAttack == 0)
+		{
+			if (ps.uranium <= 0) { ps.nextAttack = g_time + 0.5f; return; }
+			ps.uranium--; SendUranium(i);
+			ps.gaussNextAmmoBurn = g_time;
+			ps.gaussInAttack = 1;
+			ps.gaussIdle = g_time + 0.5f;
+			ps.gaussStartCharge = g_time;
+			ps.gaussAmmoStartCharge = g_time + 1.5f;
+		}
+		else if (ps.gaussInAttack == 1)
+		{
+			if (ps.gaussIdle < g_time) ps.gaussInAttack = 2;
+		}
+		else
+		{
+			if (g_time >= ps.gaussNextAmmoBurn && ps.gaussNextAmmoBurn != 1000)
+			{
+				ps.uranium--; SendUranium(i);
+				ps.gaussNextAmmoBurn = g_time + 0.1f;
+			}
+			if (ps.uranium <= 0)
+			{
+				g_gaussForced++;
+				GaussStartFire(i, false, true);
+				ps.gaussInAttack = 0;
+				ps.gaussIdle = g_time + 1.0f;
+				ps.nextAttack = g_time + 1.0f;
+				return;
+			}
+			if (g_time >= ps.gaussAmmoStartCharge)
+				ps.gaussNextAmmoBurn = 1000;
+			if (ps.gaussStartCharge < g_time - 10)
+			{
+				// overcharged: zap the owner
+				g_gaussZaps++;
+				printf("[harness] t=%.2f %s OVERCHARGED the gauss\n", g_time, STRING(e->v.netname));
+				ps.gaussInAttack = 0;
+				ps.gaussIdle = g_time + 1.0f;
+				ps.nextAttack = g_time + 1.0f;
+				e->v.health -= 50;
+				if (e->v.health <= 0) Kill(i, 0);
+			}
+		}
+	}
+	else if (buttons & IN_ATTACK)
+	{
+		// CGauss::PrimaryAttack (a charge in progress is thrown away)
+		if (g_time < ps.nextFire) return;
+		if (ps.gaussInAttack != 0) g_gaussWasted++;
+		if (ps.uranium < 2) { g_gaussClicks++; ps.nextAttack = g_time + 0.5f; ps.gaussInAttack = 0; return; }
+		ps.uranium -= 2; SendUranium(i);
+		g_gaussPrimary++;
+		GaussStartFire(i, true);
+		ps.gaussInAttack = 0;
+		ps.gaussIdle = g_time + 1.0f;
+		ps.nextAttack = g_time + 0.2f;
+	}
+	else
+	{
+		// CGauss::WeaponIdle
+		if (ps.gaussIdle > g_time) return;
+		if (ps.gaussInAttack != 0)
+		{
+			GaussStartFire(i, false);
+			ps.gaussInAttack = 0;
+			ps.gaussIdle = g_time + 2.0f;
 		}
 	}
 }
@@ -1255,14 +1678,18 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 	e->v.flags |= FL_ONGROUND;
 	e->v.angles = Vector(e->v.v_angle.x / -3.0f, e->v.v_angle.y, 0);
 
-	if (buttons & IN_RELOAD && ps.activeWeapon == WEAPON_MP5 && ps.clip < 50 && ps.ammo > 0)
+	if (buttons & IN_RELOAD && IsGun(ps.activeWeapon) && ps.clip < 50 && ps.ammo > 0)
 	{
 		int take = std::min(50 - ps.clip, ps.ammo);
 		ps.clip += take; ps.ammo -= take;
 		SendCurWeapon(i); SendAmmo(i);
 	}
 
-	if (buttons & IN_ATTACK)
+	if (ps.activeWeapon == WEAPON_GAUSS)
+		GaussThink(i, buttons);
+	else if (g_altMode && (buttons & IN_ATTACK2) && IsGun(ps.activeWeapon))
+		AltFire(i);
+	else if (buttons & IN_ATTACK)
 		FireWeapon(i);
 
 	UpdateItems(i, e, buttons);
@@ -1298,11 +1725,160 @@ static void RunFrames(float seconds, float frameTime, std::function<void()> perS
 		g_globals.time = g_time;
 		g_globals.frametime = frameTime;
 
+		if (g_monsterMode) UpdateMonsters();
 		if (g_plugDll.pfnStartFrame) { g_metaGlobals.mres = MRES_IGNORED; g_plugDll.pfnStartFrame(); }
 		E_ServerExecute();
 
 		if (perSecond && g_time >= nextReport) { nextReport += 1.0f; perSecond(); }
 	}
+}
+
+// ---------------------------------------------------------------------------
+// AMX Mod X stand-in: module loading and a gamedata with three offsets
+// ---------------------------------------------------------------------------
+class FakeGameConfig : public IGameConfig
+{
+public:
+	bool GetOffset(const char *key, TypeDescription *value) override
+	{
+		value->reset();
+		value->fieldType = FieldType::FIELD_INTEGER;
+		if (!strcmp(key, "base")) { value->fieldOffset = 0; return true; }
+		if (!strcmp(key, "classify")) { value->fieldOffset = 1; return true; }
+		if (!strcmp(key, "irelationship")) { value->fieldOffset = 2; return true; }
+		return false;
+	}
+	bool GetOffsetByClass(const char *, const char *, TypeDescription *) override { return false; }
+	const char *GetKeyValue(const char *) override { return nullptr; }
+	bool GetMemSig(const char *, void **) override { return false; }
+	bool GetAddress(const char *, void **) override { return false; }
+};
+
+class FakeGameConfigManager : public IGameConfigManager
+{
+public:
+	bool LoadGameConfigFile(const char *file, IGameConfig **pConfig, char *error, size_t maxlength) override
+	{
+		m_loads++;
+		if (strcmp(file, "common.games")) { snprintf(error, maxlength, "no such file"); return false; }
+		*pConfig = &m_config;
+		return true;
+	}
+	void CloseGameConfigFile(IGameConfig *) override { m_closes++; }
+	void AddUserConfigHook(const char *, ITextListener_SMC *) override {}
+	void RemoveUserConfigHook(const char *, ITextListener_SMC *) override {}
+
+	FakeGameConfig m_config;
+	int m_loads = 0, m_closes = 0;
+};
+
+static FakeGameConfigManager g_fakeConfigManager;
+static IGameConfigManager *Amxx_GetConfigManager() { return &g_fakeConfigManager; }
+static void Amxx_PrintSrvConsole(const char *fmt, ...)
+{
+	va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap);
+}
+static void *Amxx_ReqFnptr(const char *name)
+{
+	if (!strcmp(name, "GetConfigManager")) return (void *)Amxx_GetConfigManager;
+	if (!strcmp(name, "PrintSrvConsole")) return (void *)Amxx_PrintSrvConsole;
+	return nullptr;
+}
+
+struct LoadedPlugin
+{
+	void *handle = nullptr;
+	void (*give)(enginefuncs_t *, globalvars_t *) = nullptr;
+	int (*query)(const char *, plugin_info_t **, mutil_funcs_t *) = nullptr;
+	int (*attach)(PLUG_LOADTIME, META_FUNCTIONS *, meta_globals_t *, gamedll_funcs_t *) = nullptr;
+	int (*detach)(PLUG_LOADTIME, PL_UNLOAD_REASON) = nullptr;
+	int (*amxxQuery)(int *, amxx_module_info_s *) = nullptr;
+	int (*amxxAttach)(PFN_REQ_FNPTR) = nullptr;
+	int (*amxxDetach)() = nullptr;
+};
+
+static bool OpenPlugin(const char *path, LoadedPlugin &pl)
+{
+	pl.handle = dlopen(path, RTLD_NOW);
+	if (!pl.handle) { printf("dlopen failed: %s\n", dlerror()); return false; }
+
+	pl.give = (void (*)(enginefuncs_t *, globalvars_t *))dlsym(pl.handle, "GiveFnptrsToDll");
+	pl.query = (int (*)(const char *, plugin_info_t **, mutil_funcs_t *))dlsym(pl.handle, "Meta_Query");
+	pl.attach = (int (*)(PLUG_LOADTIME, META_FUNCTIONS *, meta_globals_t *, gamedll_funcs_t *))dlsym(pl.handle, "Meta_Attach");
+	pl.detach = (int (*)(PLUG_LOADTIME, PL_UNLOAD_REASON))dlsym(pl.handle, "Meta_Detach");
+	pl.amxxQuery = (int (*)(int *, amxx_module_info_s *))dlsym(pl.handle, "AMXX_Query");
+	pl.amxxAttach = (int (*)(PFN_REQ_FNPTR))dlsym(pl.handle, "AMXX_Attach");
+	pl.amxxDetach = (int (*)())dlsym(pl.handle, "AMXX_Detach");
+
+	if (!pl.give || !pl.query || !pl.attach || !pl.detach || !pl.amxxQuery || !pl.amxxAttach || !pl.amxxDetach)
+	{
+		printf("missing exports\n");
+		return false;
+	}
+	return true;
+}
+
+static bool HasHooks(const META_FUNCTIONS &mf)
+{
+	return mf.pfnGetEntityAPI2 || mf.pfnGetEntityAPI2_Post || mf.pfnGetEngineFunctions || mf.pfnGetEngineFunctions_Post;
+}
+
+// Metamod side of a load; AMX Mod X wraps it in AMXX_Query/AMXX_Attach
+static int MetaLoad(LoadedPlugin &pl, META_FUNCTIONS &mf)
+{
+	pl.give(&g_eng, &g_globals);
+	plugin_info_t *info = nullptr;
+	pl.query(META_INTERFACE_VERSION, &info, &g_mutil);
+	printf("[harness] plugin: %s %s (%s)\n", info->name, info->version, info->logtag);
+	memset(&mf, 0, sizeof(mf));
+	return pl.attach(PT_STARTUP, &mf, &g_metaGlobals, &g_gameDllFuncs);
+}
+
+static bool AmxxLoad(LoadedPlugin &pl, META_FUNCTIONS &mf)
+{
+	int ver = AMXX_INTERFACE_VERSION;
+	amxx_module_info_s info = {};
+	if (pl.amxxQuery(&ver, &info) != AMXX_OK) { printf("[harness] AMXX_Query failed\n"); return false; }
+	printf("[harness] module: %s %s library=%s\n", info.name, info.version, info.library);
+	if (!MetaLoad(pl, mf)) { printf("[harness] Meta_Attach failed\n"); return false; }
+	if (pl.amxxAttach(Amxx_ReqFnptr) != AMXX_OK) { printf("[harness] AMXX_Attach failed\n"); return false; }
+	return true;
+}
+
+// "dual": two copies (a Metamod plugin and an AMXX module) in one process
+static int RunDualLoadTest(const char *plugin)
+{
+	std::string copy = std::string(plugin) + ".amxx_copy.so";
+	std::string cmd = "cp '" + std::string(plugin) + "' '" + copy + "'";
+	if (system(cmd.c_str()) != 0) { printf("[harness] couldn't copy the plugin\n"); return 1; }
+
+	LoadedPlugin a, b;
+	if (!OpenPlugin(plugin, a) || !OpenPlugin(copy.c_str(), b)) return 1;
+	if (a.handle == b.handle) { printf("[harness] the copy shares the first one's image\n"); return 1; }
+
+	bool pass = true;
+	auto check = [&](bool ok, const char *what) { printf("[harness] %s: %s\n", what, ok ? "ok" : "FAILED"); pass = pass && ok; };
+
+	META_FUNCTIONS mfA, mfB, mfA2;
+	check(MetaLoad(a, mfA) && HasHooks(mfA), "first copy (Metamod plugin) runs");
+	check(AmxxLoad(b, mfB) && !HasHooks(mfB), "second copy (AMXX module) stays idle");
+	check(g_fakeConfigManager.m_loads == 0, "idle module doesn't read gamedata");
+	check(MetaLoad(a, mfA2) && !HasHooks(mfA2), "attaching the running copy again does nothing");
+
+	b.amxxDetach();
+	b.detach(PT_ANYTIME, PNL_CMD_FORCED);
+	a.detach(PT_ANYTIME, PNL_CMD_FORCED);	// the idle second attach
+	check(getenv("TSUGIBOT_RUNNING_INSTANCE") != nullptr, "running copy survives its idle attach's unload");
+	a.detach(PT_ANYTIME, PNL_CMD_FORCED);
+	check(getenv("TSUGIBOT_RUNNING_INSTANCE") == nullptr, "claim released on unload");
+
+	META_FUNCTIONS mfB2;
+	check(MetaLoad(b, mfB2) && HasHooks(mfB2), "the other copy can run after the first unloads");
+	b.detach(PT_ANYTIME, PNL_CMD_FORCED);
+
+	remove(copy.c_str());
+	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
+	return pass ? 0 : 3;
 }
 
 int main(int argc, char **argv)
@@ -1340,6 +1916,14 @@ int main(int argc, char **argv)
 		g_spawns.push_back(s);
 	}
 
+	if (getenv("HARNESS_UPPER"))
+	{
+		edict_t *e = E_CreateEntity();
+		e->v.classname = E_AllocString("info_player_start");
+		E_SetOrigin(e, Vector(650, -650, 172));
+		g_spawns.push_back(Vector(650, -650, 172));
+	}
+
 	if (getenv("HARNESS_ISLAND"))
 	{
 		edict_t *e = E_CreateEntity();
@@ -1364,23 +1948,24 @@ int main(int argc, char **argv)
 	g_mutil.pfnCallGameEntity = M_CallGameEntity;
 	g_mutil.pfnGetUserMsgID = M_GetUserMsgID;
 
-	void *h = dlopen(plugin, RTLD_NOW);
-	if (!h) { printf("dlopen failed: %s\n", dlerror()); return 1; }
+	const char *mode = argc > 2 ? argv[2] : "full";
 
-	auto pGive = (void (*)(enginefuncs_t *, globalvars_t *))dlsym(h, "GiveFnptrsToDll");
-	auto pQuery = (int (*)(const char *, plugin_info_t **, mutil_funcs_t *))dlsym(h, "Meta_Query");
-	auto pAttach = (int (*)(PLUG_LOADTIME, META_FUNCTIONS *, meta_globals_t *, gamedll_funcs_t *))dlsym(h, "Meta_Attach");
-	auto pDetach = (int (*)(PLUG_LOADTIME, PL_UNLOAD_REASON))dlsym(h, "Meta_Detach");
-	if (!pGive || !pQuery || !pAttach || !pDetach) { printf("missing exports\n"); return 1; }
+	if (!strcmp(mode, "dual"))
+		return RunDualLoadTest(plugin);
 
-	pGive(&g_eng, &g_globals);
-	plugin_info_t *info = nullptr;
-	pQuery(META_INTERFACE_VERSION, &info, &g_mutil);
-	printf("[harness] plugin: %s %s (%s)\n", info->name, info->version, info->logtag);
+	g_monsterMode = !strcmp(mode, "monsters") || !strcmp(mode, "amxx");
+	g_amxxMode = !strcmp(mode, "amxx");
+
+	LoadedPlugin pl;
+	if (!OpenPlugin(plugin, pl))
+		return 1;
 
 	META_FUNCTIONS mf;
-	memset(&mf, 0, sizeof(mf));
-	if (!pAttach(PT_STARTUP, &mf, &g_metaGlobals, &g_gameDllFuncs)) { printf("attach failed\n"); return 1; }
+	if (g_amxxMode)
+	{
+		if (!AmxxLoad(pl, mf)) return 1;
+	}
+	else if (!MetaLoad(pl, mf)) { printf("attach failed\n"); return 1; }
 
 	int ver = INTERFACE_VERSION;
 	if (mf.pfnGetEntityAPI2) mf.pfnGetEntityAPI2(&g_plugDll, &ver);
@@ -1396,7 +1981,6 @@ int main(int argc, char **argv)
 	if (g_plugDll.pfnSpawn) g_plugDll.pfnSpawn(&g_edicts[0]);
 	if (g_plugDllPost.pfnServerActivate) g_plugDllPost.pfnServerActivate(g_edicts, g_numEdicts, MAX_PLAYERS);
 
-	const char *mode = argc > 2 ? argv[2] : "full";
 	if (!strcmp(mode, "team"))
 	{
 		g_teamplay = true;
@@ -1405,6 +1989,13 @@ int main(int argc, char **argv)
 	}
 
 	Console("tsugibot_about");
+
+	// HARNESS_DEBUG=n sets tsugibot_debug (2 prints every bot's debug lines)
+	if (getenv("HARNESS_DEBUG"))
+	{
+		char cmd[64]; snprintf(cmd, sizeof cmd, "tsugibot_debug %s", getenv("HARNESS_DEBUG"));
+		Console(cmd);
+	}
 
 	// HARNESS_GAMEKIND=arena|tactical|coop forces a game kind (default: auto)
 	if (getenv("HARNESS_GAMEKIND"))
@@ -1425,6 +2016,14 @@ int main(int argc, char **argv)
 	if (!strcmp(mode, "nav"))
 		return 0;
 
+	// everyone fights with a gauss: bots should charge it, and never overcharge
+	if (!strcmp(mode, "gauss"))
+		g_gaussMode = true;
+
+	// bots should use each weapon's secondary fire at the right range only
+	if (!strcmp(mode, "altfire"))
+		g_altMode = true;
+
 	if (!strcmp(mode, "items"))
 	{
 		// one bot alone with items and chargers: it should collect them, battery first
@@ -1437,9 +2036,28 @@ int main(int argc, char **argv)
 		SpawnCharger("func_healthcharger", Vector(-1028, 200, 32), Vector(-1020, 232, 80), 50);
 	}
 
+	if (g_monsterMode)
+	{
+		// R_AL -2, R_NO 0, R_DL 1, R_HT 2 (only "amxx" mode asks)
+		SpawnMonster("monster_alien_grunt", Vector(-700, -200, 0), 0.0f, true, 2, false);
+		SpawnMonster("monster_houndeye", Vector(700, 200, 0), 180.0f, true, 1, false);
+		SpawnMonster("monster_zombie", Vector(200, -700, 0), 90.0f, true, 1, false);
+		// friends: never to be shot
+		SpawnMonster("monster_scientist", Vector(-200, 700, 0), 270.0f, false, -2, true);
+		SpawnMonster("monster_barney", Vector(900, 500, 0), 225.0f, false, -2, true);
+
+		if (g_amxxMode)
+		{
+			// the game says it's an ally: the safe logic alone would shoot it once it sees the bot
+			SpawnMonster("monster_alien_slave", Vector(-300, -900, 0), 90.0f, false, -2, true);
+			// the game says it hates players: attacked even though it faces the wall and never sees anyone
+			SpawnMonster("monster_bullchicken", Vector(300, 900, 0), 90.0f, false, 2, false);
+		}
+	}
+
 	// 2) bots: free for all
 	{
-		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : (g_itemsMode ? "1" : "4"));
+		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || g_monsterMode) ? "1" : "4"));
 		Console(q);
 	}
 	RunFrames(3.0f, 0.02f);
@@ -1495,7 +2113,8 @@ int main(int argc, char **argv)
 	printf("[harness] players after kick: %d\n", left);
 
 	if (g_plugDll.pfnServerDeactivate) g_plugDll.pfnServerDeactivate();
-	pDetach(PT_ANYTIME, PNL_CMD_FORCED);
+	if (g_amxxMode) pl.amxxDetach();
+	pl.detach(PT_ANYTIME, PNL_CMD_FORCED);
 	printf("[harness] detached cleanly\n");
 
 	bool pass = !strcmp(mode, "cmds") || (totalKills > 0 && totalMoved > 1000 && totalShots > 0);
@@ -1513,6 +2132,53 @@ int main(int argc, char **argv)
 		pass = batteryFirst && armedNext && picked("item_healthkit") && picked("func_recharge") && picked("func_healthcharger");
 		printf("[harness] battery first: %s, healthkit: %s, suit charger: %s, health charger: %s\n", batteryFirst ? "yes" : "no",
 			picked("item_healthkit") ? "yes" : "no", picked("func_recharge") ? "yes" : "no", picked("func_healthcharger") ? "yes" : "no");
+	}
+	if (g_gaussMode)
+	{
+		printf("[harness] gauss: empty clicks with one cell=%d\n", g_gaussClicks);
+		printf("[harness] gauss: charged=%d (forced by empty ammo %d) primary=%d overcharged=%d wasted charges=%d held min=%.2f avg=%.2f max=%.2f\n",
+			g_gaussCharged, g_gaussForced, g_gaussPrimary, g_gaussZaps, g_gaussWasted,
+			g_gaussCharged > g_gaussForced ? g_gaussMinHeld : 0.0f, g_gaussCharged ? g_gaussHeldSum / g_gaussCharged : 0.0f, g_gaussMaxHeld);
+
+		// every charged shot the bot let go of (not forced by running dry) must be a full charge
+		bool fullCharges = g_gaussCharged > g_gaussForced && g_gaussMinHeld >= 1.5f;
+		// a click right after the second to last shot is fine (the trigger is
+		// still down for a moment); a bot that keeps clicking isn't
+		pass = pass && g_gaussClicks <= 3;
+		pass = pass && g_gaussCharged > 0 && g_gaussZaps == 0 && g_gaussWasted == 0 && fullCharges;
+	}
+	if (g_altMode)
+	{
+		const char *names[8] = { "", "", "glock", "", "mp5 grenade", "shotgun double", "", "" };
+		for (int w : { WEAPON_GLOCK, WEAPON_MP5, WEAPON_SHOTGUN })
+			printf("[harness] alt fire %s: %d uses, range %.0f..%.0f\n", names[w], g_altUses[w], g_altUses[w] ? g_altMin[w] : 0.0f, g_altMax[w]);
+		printf("[harness] alt fire with no grenades: %d, double barrel with one shell: %d\n", g_altEmpty, g_altReloads);
+
+		// glock fast fire only up close, grenades never close enough to hurt the
+		// shooter (250 radius), double barrel only point blank (ranges are 3D
+		// from origin to origin, so allow some slack over the bot's 2D ranges)
+		bool glockOk = g_altUses[WEAPON_GLOCK] > 0 && g_altMax[WEAPON_GLOCK] < 450.0f;
+		bool grenadeOk = g_altUses[WEAPON_MP5] > 0 && g_altMin[WEAPON_MP5] >= 250.0f;
+		bool shotgunOk = g_altMax[WEAPON_SHOTGUN] < 260.0f;
+		pass = pass && glockOk && grenadeOk && shotgunOk && g_altEmpty == 0 && g_altReloads == 0;
+	}
+	if (g_monsterMode)
+	{
+		int hostileKills = 0, friendHits = 0;
+		for (FakeMonster &m : g_monsters)
+		{
+			printf("[harness] %-22s relation=%2d hits=%d kills=%d\n", m.classname, m.relation, m.hits, m.kills);
+			if (m.mustSurvive) friendHits += m.hits;
+			else hostileKills += m.kills;
+		}
+		printf("[harness] monster attacks on players=%d, IRelationship calls=%d, Classify calls=%d, gamedata loads=%d\n",
+			g_monsterAttacks, g_irelationshipCalls, g_classifyCalls, g_fakeConfigManager.m_loads);
+
+		pass = hostileKills > 0 && friendHits == 0;
+		if (g_amxxMode)
+			pass = pass && g_irelationshipCalls > 0 && g_fakeConfigManager.m_loads == 1 && g_fakeConfigManager.m_closes == 1;
+		else
+			pass = pass && g_irelationshipCalls == 0 && g_classifyCalls == 0;	// Metamod only: no virtual calls
 	}
 	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
 	return pass ? 0 : 3;
