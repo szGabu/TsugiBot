@@ -55,6 +55,8 @@ static const BotWeaponAltFire s_shotgunAltFire = { IN_ATTACK2, 0.0f, 160.0f, 2, 
 //  - gauss outranks egon at every distance
 //  - 9mmAR is short/medium range since its HL25 nerf; past about
 //    550 units the 357 takes over
+//  - the 357 only beats the crossbow up close (about 150-700 units); the
+//    crossbow keeps the higher base priority and wins at long range
 static const KnownWeapon s_knownWeapons[] =
 {
 	// Half-Life
@@ -66,7 +68,7 @@ static const KnownWeapon s_knownWeapons[] =
 	{ "weapon_9mmAR",         WEAPONCLASS_AUTOMATIC,  70,   0.0f,  300.0f,  800.0f, true,  false, {}, s_mp5AltFire },
 	{ "weapon_mp5",           WEAPONCLASS_AUTOMATIC,  70,   0.0f,  300.0f,  800.0f, true,  false, {}, s_mp5AltFire },
 	{ "weapon_shotgun",       WEAPONCLASS_SHOTGUN,    75,   0.0f,  200.0f,  800.0f, true,  false, {}, s_shotgunAltFire },
-	{ "weapon_crossbow",      WEAPONCLASS_SNIPER,     60,   0.0f, 1000.0f, 4000.0f, false, true  },
+	{ "weapon_crossbow",      WEAPONCLASS_SNIPER,     64,   0.0f, 1000.0f, 4000.0f, false, true  },
 	{ "weapon_rpg",           WEAPONCLASS_EXPLOSIVE,  65, 300.0f,  800.0f, 3000.0f, false, false },
 	{ "weapon_gauss",         WEAPONCLASS_AUTOMATIC,  90,   0.0f,  600.0f, 3000.0f, true,  false, s_gaussCharge, {}, 2 },
 	{ "weapon_egon",          WEAPONCLASS_AUTOMATIC,  78,   0.0f,  300.0f, 1000.0f, true,  false },
@@ -82,7 +84,7 @@ static const KnownWeapon s_knownWeapons[] =
 	{ "weapon_grapple",       WEAPONCLASS_TOOL,        0,   0.0f,    0.0f,    0.0f, false, true  },
 	{ "weapon_eagle",         WEAPONCLASS_PISTOL,     55,   0.0f,  600.0f, 3000.0f, false, false },
 	{ "weapon_m249",          WEAPONCLASS_AUTOMATIC,  78,   0.0f,  600.0f, 2500.0f, true,  false },
-	{ "weapon_sniperrifle",   WEAPONCLASS_SNIPER,     62,   0.0f, 1200.0f, 8000.0f, false, false },
+	{ "weapon_sniperrifle",   WEAPONCLASS_SNIPER,     64,   0.0f, 1200.0f, 8000.0f, false, false },
 	{ "weapon_displacer",     WEAPONCLASS_EXPLOSIVE,  60, 300.0f,  800.0f, 2500.0f, false, false },
 	{ "weapon_sporelauncher", WEAPONCLASS_EXPLOSIVE,  58, 250.0f,  700.0f, 2000.0f, false, true  },
 	{ "weapon_shockrifle",    WEAPONCLASS_AUTOMATIC,  72,   0.0f,  500.0f, 2000.0f, true,  false },
