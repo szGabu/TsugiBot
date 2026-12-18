@@ -75,16 +75,21 @@ static int DLL_Spawn(edict_t *pent)
 	{
 		PrecacheResources();
 		TheLifts.OnMapStart();
+		TheDoors.OnMapStart();
 	}
 
 	RETURN_META_VALUE(MRES_IGNORED, 0);
 }
 
-// Lifts need key values the game keeps to itself (a door's lip, a plat's height)
+// Lifts need key values the game keeps to itself (a door's lip, a plat's
+// height), and doors need every name the map fires to tell which never open
 static void DLL_KeyValue(edict_t *pentKeyvalue, KeyValueData *pkvd)
 {
 	if (pkvd)
+	{
 		TheLifts.OnKeyValue(pentKeyvalue, pkvd->szClassName, pkvd->szKeyName, pkvd->szValue);
+		TheDoors.OnKeyValue(pentKeyvalue, pkvd->szClassName, pkvd->szKeyName, pkvd->szValue);
+	}
 
 	RETURN_META(MRES_IGNORED);
 }

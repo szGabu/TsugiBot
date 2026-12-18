@@ -121,6 +121,10 @@ void HuntState::OnUpdate(CTsugiBot *me)
 			if (area == me->GetLastKnownArea())
 				continue;
 
+			// nor a room behind a door that never opens
+			if (NavDoor_IsSealedOff(area))
+				continue;
+
 			// keep track of the least recently cleared area
 			real_t age = gpGlobals->time - area->GetClearedTimestamp(team);
 
@@ -148,6 +152,9 @@ void HuntState::OnUpdate(CTsugiBot *me)
 					break;
 				}
 			}
+
+			if (m_huntArea && NavDoor_IsSealedOff(m_huntArea))
+				m_huntArea = nullptr;
 		}
 
 		if (m_huntArea)

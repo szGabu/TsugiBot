@@ -77,7 +77,7 @@
 #define DbgAssert(x) ((void)0)
 #define NOXREF
 
-#define TSUGIBOT_VERSION "0.3.0"
+#define TSUGIBOT_VERSION "0.4.0"
 #define TSUGIBOT_LOGTAG  "TSUGIBOT"
 
 // ---------------------------------------------------------------------------

@@ -461,6 +461,13 @@ typedef std::vector<NavLiftLink> NavLiftLinkList;
 const NavLiftLinkList *GetNavLiftLinks(const CNavArea *area);	// lift links leaving 'area', or null
 void NavLift_OnAreaDestroyed(const CNavArea *area);
 
+// Doors that never open (see tsugibot_door.cpp): the floor links that cross
+// one are blocked, and the areas only reachable through one are sealed off.
+// Kept in memory only, like the lift links.
+bool NavDoor_IsLinkBlocked(const CNavArea *from, const CNavArea *to);
+bool NavDoor_IsSealedOff(const CNavArea *area);
+void NavDoor_OnAreaDestroyed(const CNavArea *area);	// null: the whole mesh
+
 // How the area handed to a path cost functor is entered from its parent.
 // Set by NavAreaBuildPath() right before each cost call, so a functor can
 // tell a lift ride apart from a walk or a drop between the same two areas.
@@ -769,6 +776,10 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 
 				if (!newArea)
 					continue;
+
+				// through a door that never opens
+				if (NavDoor_IsLinkBlocked(area, newArea))
+					continue;
 			}
 			// search ladders
 			else if (!searchLifts)
@@ -1031,6 +1042,9 @@ void SearchSurroundingAreas(CNavArea *startArea, const Vector *startPos, Functor
 				for (int i = 0; i < count; i++)
 				{
 					CNavArea *adjArea = area->GetAdjacentArea((NavDirType)dir, i);
+					if (NavDoor_IsLinkBlocked(area, adjArea))
+						continue;
+
 					AddAreaToOpenList(adjArea, area, startPos, maxRange);
 				}
 			}

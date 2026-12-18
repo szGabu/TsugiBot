@@ -15,6 +15,7 @@
 #include "bot/bot_profile.h"
 #include "bot/game_kind.h"
 #include "bot/tsugibot_lift.h"
+#include "bot/tsugibot_door.h"
 
 class CTsugiBot;
 
