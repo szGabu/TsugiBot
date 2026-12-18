@@ -278,6 +278,7 @@ public:
 	bool TryCombatLongJump(edict_t *pEnemy);								// long jump from side to side towards the enemy, if it is safe to
 	bool IsLongJumping();													// in the air from a long jump
 	virtual void OnLongJumpStarted();
+	virtual bool IsLongJumpSafe(float yaw) const;
 
 	virtual void OnEvent(GameEventType event, edict_t *pEntity = nullptr, edict_t *pOther = nullptr);	// invoked when event occurs in the game (some events have NULL entity)
 

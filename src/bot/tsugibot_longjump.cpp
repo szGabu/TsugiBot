@@ -60,6 +60,12 @@ void CTsugiBot::OnLongJumpStarted()
 	m_longJumpPathArea = nullptr;
 }
 
+bool CTsugiBot::IsLongJumpSafe(float yaw) const
+{
+	Vector landing;
+	return CheckLongJump(yaw, &landing);
+}
+
 // Everything a long jump needs, other than a place to land
 bool CTsugiBot::CanStartLongJump(float minSpeed)
 {

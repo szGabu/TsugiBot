@@ -84,12 +84,13 @@ struct PlayerState
 	bool crashed;			// that long jump hit a wall
 	int longJumps;
 	int lastSide;
+	float duckTime;		// pev->flDuckTime in seconds: 1 when duck goes down, counts to 0
 };
 
 // "longjump" mode: every player has the long jump module, players fall and
 // jump (after pm_shared), and the floor has a deep pit in it
 static bool g_longJumpMode = false;
-static int g_longJumps = 0, g_ljCrashes = 0, g_ljPitFalls = 0, g_walkPitFalls = 0;
+static int g_longJumps = 0, g_ljCrashes = 0, g_ljPitFalls = 0, g_walkPitFalls = 0, g_ljNoLeap = 0;
 static int g_ljCombat = 0, g_ljCombatLeft = 0, g_ljCombatRight = 0, g_ljCombatToward = 0, g_ljCombatAlternate = 0;
 static const Vector g_pitMins(250, 250, -464), g_pitMaxs(700, 650, 0);
 static cvar_t g_cvGravity = { "sv_gravity", "800", 0, 800.0f, nullptr };
@@ -1657,6 +1658,17 @@ static void LongJumpModeMove(int i, edict_t *e, float forwardmove, float sidemov
 	unsigned short pressed = buttons & ~ps.lastButtons;
 	ps.lastButtons = buttons;
 
+	// CBasePlayer::Jump() runs in PreThink, before the movement code: it only
+	// plays the long jump animation (ACT_LEAP) if duck was already down
+	bool leapAnimation = (buttons & IN_DUCK) && ps.duckTime > 0.0f;
+
+	// PM_Duck
+	// (this harness sets FL_DUCKING as soon as duck is down)
+	if (pressed & IN_DUCK)
+		ps.duckTime = 1.0f;
+	if (!(buttons & IN_DUCK))
+		ps.duckTime = 0.0f;
+
 	if (onGround)
 	{
 		float maxspeed = 270.0f;
@@ -1674,8 +1686,13 @@ static void LongJumpModeMove(int i, edict_t *e, float forwardmove, float sidemov
 		{
 			onGround = false;
 
-			if ((pressed & IN_DUCK) && prevSpeed > 50.0f)
+			if ((buttons & IN_DUCK) && ps.duckTime > 0.0f && prevSpeed > 50.0f)
 			{
+				// a jump pressed with a fresh duck, or that the bot didn't
+				// mean as a long jump, gets no ACT_LEAP
+				if (!leapAnimation)
+					g_ljNoLeap++;
+
 				// PM_Jump: along the view, pitch included
 				E_MakeVectors(e->v.v_angle);
 				e->v.velocity = Vector(g_globals.v_forward.x * 560.0f, g_globals.v_forward.y * 560.0f, sqrtf(2 * 800 * 56.0f));
@@ -1775,6 +1792,9 @@ static void LongJumpModeMove(int i, edict_t *e, float forwardmove, float sidemov
 			e->v.velocity.z = 0.0f;
 		}
 	}
+
+	ps.duckTime = fmaxf(0.0f, ps.duckTime - dt);
+	e->v.flDuckTime = ps.duckTime * 1000.0f;
 
 	ps.distanceMoved += (pos - e->v.origin).Length2D();
 	E_SetOrigin(e, pos);
@@ -2373,13 +2393,13 @@ int main(int argc, char **argv)
 	{
 		printf("[harness] long jumps=%d (with a visible enemy %d: left %d, right %d, towards it %d, switched side %d)\n",
 			g_longJumps, g_ljCombat, g_ljCombatLeft, g_ljCombatRight, g_ljCombatToward, g_ljCombatAlternate);
-		printf("[harness] long jumps into a wall=%d, into the pit=%d (walked into the pit %d)\n", g_ljCrashes, g_ljPitFalls, g_walkPitFalls);
+		printf("[harness] long jumps into a wall=%d, into the pit=%d (walked into the pit %d), without the long jump animation=%d\n", g_ljCrashes, g_ljPitFalls, g_walkPitFalls, g_ljNoLeap);
 
 		// plenty of jumps, in fights to both sides, mostly towards the enemy,
 		// and never into a wall or the pit
 		pass = pass && g_longJumps >= 30 && g_ljCombat >= 10 && g_longJumps - g_ljCombat >= 5;
 		pass = pass && g_ljCombatLeft > 0 && g_ljCombatRight > 0 && g_ljCombatToward * 2 > g_ljCombat;
-		pass = pass && g_ljCrashes == 0 && g_ljPitFalls == 0;
+		pass = pass && g_ljCrashes == 0 && g_ljPitFalls == 0 && g_ljNoLeap == 0;
 	}
 	printf("[harness] RESULT: %s\n", pass ? "PASS" : "FAIL");
 	return pass ? 0 : 3;
