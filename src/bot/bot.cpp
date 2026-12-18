@@ -34,6 +34,7 @@ CBot::CBot()
 	m_postureStackIndex = 0;
 	m_reloadTimestamp = 0.0f;
 	m_longJumpPending = false;
+	m_longJumpDucked = false;
 	m_longJumpTimestamp = 0.0f;
 }
 
@@ -64,6 +65,7 @@ void CBot::Spawn()
 	m_jumpTimestamp = 0.0f;
 	m_reloadTimestamp = 0.0f;
 	m_longJumpPending = false;
+	m_longJumpDucked = false;
 	m_longJumpTimestamp = 0.0f;
 
 	// Command interface variable initialization
@@ -412,6 +414,12 @@ void CBot::ExecuteCommand()
 
 		if (StartLongJump(botCmd))
 			launched = true;
+
+		// Only StartLongJump() may long jump: with the module, any jump
+		// pressed together with a fresh duck long jumps, in a direction
+		// nobody checked. Duck a command later instead.
+		if (!launched && (botCmd.buttons & IN_JUMP) && (botCmd.buttons & IN_DUCK) && (!(pev->button & IN_DUCK) || pev->flDuckTime > 0.0f))
+			botCmd.buttons &= ~IN_DUCK;
 	}
 
 	// player model is "munged"
@@ -449,7 +457,12 @@ void CBot::LongJump(float yaw)
 // long jumps when jump is pressed while ducking, the duck press is less than
 // a second old, the player moves faster than 50 and the "slj" physics key is
 // 1. It launches along the view (pitch included), so the view is levelled and
-// turned to the jump direction for this one command.
+// turned to the jump direction for the jump command.
+//
+// Duck goes down one command before jump. Pressing both in the same command
+// long jumps too, but the game DLL picks the jump animation in PreThink,
+// before the movement code has seen the duck: CBasePlayer::Jump() only plays
+// the long jump (ACT_LEAP) animation when pev->flDuckTime is already set.
 bool CBot::StartLongJump(usercmd_t &cmd)
 {
 	if (!m_longJumpPending)
@@ -461,17 +474,39 @@ bool CBot::StartLongJump(usercmd_t &cmd)
 	if (gpGlobals->time - m_longJumpRequestTimestamp > maxDelay || !IsAlive() || (pev->flags & FL_FROZEN))
 	{
 		m_longJumpPending = false;
+		m_longJumpDucked = false;
 		return false;
 	}
 
-	// duck and jump must both be new presses, on the ground, standing up
-	if (!(pev->flags & FL_ONGROUND) || (pev->flags & FL_DUCKING) || (pev->button & (IN_DUCK | IN_JUMP)))
+	if (!m_longJumpDucked)
+	{
+		// duck must be a new press, on the ground, standing up
+		if (!(pev->flags & FL_ONGROUND) || (pev->flags & FL_DUCKING) || (pev->button & (IN_DUCK | IN_JUMP)))
+			return false;
+
+		if (pev->velocity.Length() <= 50.0f)
+			return false;
+
+		// a plain jump now would leave the ground before the long jump
+		cmd.buttons &= ~IN_JUMP;
+		cmd.buttons |= IN_DUCK;
+		m_longJumpDucked = true;
+		return false;
+	}
+
+	// now jump, with duck still down from the last command
+	m_longJumpPending = false;
+	m_longJumpDucked = false;
+
+	if (!(pev->flags & FL_ONGROUND) || !(pev->button & IN_DUCK) || (pev->button & IN_JUMP) || pev->flDuckTime <= 0.0f)
 		return false;
 
 	if (pev->velocity.Length() <= 50.0f)
 		return false;
 
-	m_longJumpPending = false;
+	// we moved during the duck command: the jump must still be safe from here
+	if (!IsLongJumpSafe(m_longJumpYaw))
+		return false;
 
 	cmd.viewangles = Vector(0.0f, m_longJumpYaw, 0.0f);
 	cmd.forwardmove = GetMoveSpeed();

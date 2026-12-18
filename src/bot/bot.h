@@ -110,6 +110,7 @@ public:
 	bool IsLongJumpPending() const { return m_longJumpPending; }
 	float GetLongJumpTimestamp() const { return m_longJumpTimestamp; }	// when the last long jump started
 	virtual void OnLongJumpStarted() {}
+	virtual bool IsLongJumpSafe(float yaw) const { return true; }	// checked again right before launching
 
 	// Invoke "use" key
 	virtual void UseEnvironment();
@@ -250,6 +251,7 @@ private:
 	bool StartLongJump(usercmd_t &cmd);
 
 	bool m_longJumpPending;			// see LongJump()
+	bool m_longJumpDucked;			// duck went down for the pending long jump
 	float m_longJumpYaw;
 	float m_longJumpRequestTimestamp;
 	float m_longJumpTimestamp;
