@@ -10,6 +10,7 @@ TsugiBots **do not need waypoints**. They navigate with a `.nav` navigation mesh
 - No waypoint files. The navigation mesh is loaded from `maps/<mapname>.nav` when the map starts, and built automatically if it doesn't exist.
 - Bots see and hear (footsteps, gunfire, noises), investigate, hide, hunt, follow human teammates, collect items and use wall chargers.
 - Bots that carry the long jump module use it all the time: down long straight stretches of their path, and from side to side towards their target in a fight. Every jump is checked first so it never ends in a wall, a pit, lava or a fall that hurts.
+- Bots use lifts. Vertical `func_door` and `func_plat` elevators are found when the map loads and their two floors are linked in the navigation mesh, so bots plan routes through them. A bot calls the lift with its button when it's on the other floor, waits beside the shaft instead of walking into it, presses the button once aboard (from the lift itself when it can reach it), rides, and steps off at the top. Buttons are found through `trigger_relay` and `multi_manager` too. A bot that can't get a lift to move within 30 seconds leaves it alone for a minute.
 - Bots recognize and fight monsters (`FL_MONSTER` entities), with optional help from AMX Mod X.
 - Per-mod tuning: arena style for Half-Life Deathmatch and similar, and tactical style for slower paced games.
 - Bot personalities come from a `BotProfile.db` file, in the same format as the Counter-Strike: Condition Zero one.

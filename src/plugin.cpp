@@ -72,9 +72,21 @@ static int DLL_Spawn(edict_t *pent)
 {
 	// the world spawns first: perfect time to precache
 	if (pent && FStrEq(STRING(pent->v.classname), "worldspawn"))
+	{
 		PrecacheResources();
+		TheLifts.OnMapStart();
+	}
 
 	RETURN_META_VALUE(MRES_IGNORED, 0);
+}
+
+// Lifts need key values the game keeps to itself (a door's lip, a plat's height)
+static void DLL_KeyValue(edict_t *pentKeyvalue, KeyValueData *pkvd)
+{
+	if (pkvd)
+		TheLifts.OnKeyValue(pentKeyvalue, pkvd->szClassName, pkvd->szKeyName, pkvd->szValue);
+
+	RETURN_META(MRES_IGNORED);
 }
 
 static void DLL_Touch(edict_t *pentTouched, edict_t *pentOther)
@@ -126,6 +138,7 @@ C_DLLEXPORT int GetEntityAPI2(DLL_FUNCTIONS *pFunctionTable, int *interfaceVersi
 	memset(&gDllFunctionTable, 0, sizeof(gDllFunctionTable));
 	gDllFunctionTable.pfnSpawn = DLL_Spawn;
 	gDllFunctionTable.pfnTouch = DLL_Touch;
+	gDllFunctionTable.pfnKeyValue = DLL_KeyValue;
 	gDllFunctionTable.pfnClientDisconnect = DLL_ClientDisconnect;
 	gDllFunctionTable.pfnServerDeactivate = DLL_ServerDeactivate;
 	gDllFunctionTable.pfnStartFrame = DLL_StartFrame;

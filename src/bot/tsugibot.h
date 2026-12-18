@@ -14,6 +14,7 @@
 #include "bot/bot.h"
 #include "bot/bot_profile.h"
 #include "bot/game_kind.h"
+#include "bot/tsugibot_lift.h"
 
 class CTsugiBot;
 
@@ -487,6 +488,9 @@ public:
 	bool IsUsingLadder() const;											// returns true if we are in the process of negotiating a ladder
 	void GetOffLadder();
 
+	bool IsUsingLift() const { return m_pathLift >= 0; }				// are we waiting for, or riding, a lift on our path
+	bool IsLiftAvoided(int lift) const;									// did we give up on this lift a short while ago
+
 	void SetGoalEntity(edict_t *pEntity);
 	edict_t *GetGoalEntity();
 
@@ -619,7 +623,7 @@ private:
 	// navigation
 	Vector m_goalPosition;
 	EntityHandle<> m_goalEntity;
-	void MoveTowardsPosition(const Vector *pos);				// move towards position, independant of view angle
+	void MoveTowardsPosition(const Vector *pos, bool allowJump = true);	// move towards position, independant of view angle - jumps over gaps and up ledges unless told not to
 	void MoveAwayFromPosition(const Vector *pos);				// move away from position, independant of view angle
 	void StrafeAwayFromPosition(const Vector *pos);				// strafe (sidestep) away from position, independant of view angle
 	void StuckCheck();											// check if we have become stuck
@@ -653,12 +657,49 @@ private:
 	int m_pathLength;
 	int m_pathIndex;
 	float m_areaEnteredTimestamp;
+
+	// lift riding
+	int m_pathLift;								// index of the lift we are waiting for or riding, or -1
+	int m_pathLiftIndex;						// path index of the area the lift takes us to
+	int m_liftFromStop;							// the stop we get on at
+	int m_liftToStop;							// the stop we get off at
+	bool m_liftRide;							// false: we only wait for the lift to come to our floor, then walk on
+	float m_liftTimestamp;						// when we started on this lift
+	int m_liftTimestampLift;					// the lift m_liftTimestamp is for
+	float m_liftActiveTimestamp;				// last time we worked on a lift
+	float m_liftPressTimestamp;					// last time we pressed a button (or jumped, or used) to move the lift
+	edict_t *m_liftButton;						// the button we are going to press
+	float m_liftButtonTimestamp;				// when we picked it
+
+	enum { MAX_AVOIDED_LIFTS = 4 };
+	struct AvoidedLift
+	{
+		int lift;
+		float until;
+	}
+	m_avoidedLift[MAX_AVOIDED_LIFTS];
 	void BuildTrivialPath(const Vector *goal);									// build trivial path to goal, assuming we are already in the same area
 
 	CountdownTimer m_repathTimer;												// must have elapsed before bot can pathfind again
 
 	bool ComputePathPositions();												// determine actual path positions bot will move between along the path
 	void SetupLadderMovement();
+
+	// lifts (tsugibot_lift.cpp)
+	bool IsPathBreak(int index) const											// must we stop at this path point (ladder, jump, lift)
+	{
+		return m_path[index].ladder || (m_path[index].area->GetAttributes() & NAV_JUMP) || m_path[index].how == GO_LIFT;
+	}
+	void SetupLiftMovement();													// the next leg of our path rides a lift
+	bool UpdateLiftMovement();													// call, board and ride lifts - returns true while it drives our movement
+	void ClearLiftMovement();
+	void MoveLiftStep(const Vector *pos);										// careful movement next to a lift shaft
+	void AvoidLift(int lift, float duration);
+	void WaitForLift(CLift *lift, int stop);									// stand by the shaft, calling the lift to 'stop'
+	void SendLift(CLift *lift);													// we are on the lift at its first stop: get it moving
+	edict_t *FindLiftButton(const CLift *lift, bool onLift) const;				// a button that fires the lift we can reach from here
+	bool PressLiftButton(edict_t *pButton, const CLift *stayOn = nullptr);		// walk up to a button and use it - returns true when pressed
+	Vector ComputeLiftWaitPosition(const CLift *lift, int stop) const;
 	void SetPathIndex(int newIndex);											// set the current index along the path
 	void DrawPath();
 	int FindOurPositionOnPath(Vector *close, bool local = false) const;										// compute the closest point to our current position on our path
@@ -1087,6 +1128,8 @@ inline void CTsugiBot::DestroyPath()
 {
 	m_pathLength = 0;
 	m_pathLadder = nullptr;
+	m_pathLift = -1;
+	m_liftButton = nullptr;
 }
 
 inline CNavArea *CTsugiBot::GetLastKnownArea() const
@@ -1353,6 +1396,17 @@ public:
 
 			// first area in path, cost is just danger
 			return dangerFactor * area->GetDanger(navTeam);
+		}
+		else if (g_navBuildPathHow == GO_LIFT)
+		{
+			// riding a lift: skip the ones we gave up on, and pay for the wait
+			int liftIndex = TheLifts.GetLinkLift(fromArea, area);
+			CLift *lift = TheLifts.GetLift(liftIndex);
+			if (!lift || !lift->IsValid() || m_bot->IsLiftAvoided(liftIndex))
+				return -1.0f;
+
+			const float liftPenalty = 400.0f;
+			return fromArea->GetCostSoFar() + (*area->GetCenter() - *fromArea->GetCenter()).Length() + liftPenalty;
 		}
 		else if ((fromArea->GetAttributes() & NAV_JUMP) && (area->GetAttributes() & NAV_JUMP))
 		{

@@ -86,6 +86,12 @@ CTsugiBot::CTsugiBot()
 	m_wasAlive = false;
 	m_pathLength = 0;
 	m_pathLadder = nullptr;
+	m_pathLift = -1;
+	m_liftButton = nullptr;
+	m_liftTimestampLift = -1;
+	m_liftActiveTimestamp = 0.0f;
+	for (int i = 0; i < MAX_AVOIDED_LIFTS; i++)
+		m_avoidedLift[i].lift = -1;
 	m_currentArea = nullptr;
 	m_lastKnownArea = nullptr;
 }
@@ -223,6 +229,11 @@ void CTsugiBot::ResetValues()
 	m_mustRunTimer.Invalidate();
 	m_repathTimer.Invalidate();
 	m_pathLadder = nullptr;
+	m_pathLift = -1;
+	m_liftButton = nullptr;
+	m_liftTimestampLift = -1;
+	for (int i = 0; i < MAX_AVOIDED_LIFTS; i++)
+		m_avoidedLift[i].lift = -1;
 
 	m_huntState.ClearHuntArea();
 

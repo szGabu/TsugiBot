@@ -105,6 +105,7 @@ enum NavTraverseType
 	GO_LADDER_UP,
 	GO_LADDER_DOWN,
 	GO_JUMP,
+	GO_LIFT,			// ride a lift (func_door / func_plat elevator) to its other stop
 
 	NUM_TRAVERSE_TYPES
 };
