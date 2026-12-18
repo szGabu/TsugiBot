@@ -23,6 +23,19 @@ static const int MAX_HEALTH = 100;
 static const int MAX_ARMOR = 100;
 static const int WEAPON_SUIT_BIT = 31;
 
+// Helvetica names these item_xencrystals and item_firstaid and renames the old
+// item_battery / item_healthkit to them when they spawn; the old names are kept
+// for other game DLLs
+static bool IsBattery(const char *classname)
+{
+	return !Q_strcmp(classname, "item_xencrystals") || !Q_strcmp(classname, "item_battery");
+}
+
+static bool IsHealthKit(const char *classname)
+{
+	return !Q_strcmp(classname, "item_firstaid") || !Q_strcmp(classname, "item_healthkit");
+}
+
 static bool HasSuit(const CTsugiBot *me)
 {
 	return (me->pev->weapons & (1u << WEAPON_SUIT_BIT)) != 0;
@@ -240,10 +253,10 @@ float ScavengeState::GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger)
 		return 0.0f;
 
 	// batteries come first (see batteryPriority)
-	if (!Q_strcmp(classname, "item_battery"))
+	if (IsBattery(classname))
 		return (me->pev->armorvalue < MAX_ARMOR) ? 100.0f : 0.0f;
 
-	if (!Q_strcmp(classname, "item_healthkit"))
+	if (IsHealthKit(classname))
 		return HealthValue(me);
 
 	// dropped by a dead player: guns and ammo
@@ -341,7 +354,7 @@ edict_t *ScavengeState::FindTarget(CTsugiBot *me, float minScore)
 		float range = (UTIL_ComputeOrigin(pEntity) - me->pev->origin).Length();
 		float score = value / (1.0f + range / 600.0f);
 
-		if (!Q_strcmp(STRING(pEntity->v.classname), "item_battery"))
+		if (IsBattery(STRING(pEntity->v.classname)))
 			score += batteryPriority;
 
 		// the visibility trace is the expensive part: only for a would-be best.
