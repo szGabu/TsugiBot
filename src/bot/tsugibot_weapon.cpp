@@ -937,6 +937,39 @@ void CTsugiBot::ReloadCheck()
 
 // Return true if a friend is in our weapon's way
 // TODO: Check more rays for safety.
+// Does the ray from 'start' along the unit vector 'dir' pass through the box?
+static bool RayHitsBox(const Vector &start, const Vector &dir, const Vector &mins, const Vector &maxs)
+{
+	float tNear = 0.0f, tFar = 1.0e9f;
+
+	for (int i = 0; i < 3; i++)
+	{
+		if (Q_abs(dir[i]) < 1.0e-6f)
+		{
+			// parallel to this pair of faces: inside them or never
+			if (start[i] < mins[i] || start[i] > maxs[i])
+				return false;
+			continue;
+		}
+
+		float t1 = (mins[i] - start[i]) / dir[i];
+		float t2 = (maxs[i] - start[i]) / dir[i];
+		if (t1 > t2)
+		{
+			float t = t1;
+			t1 = t2;
+			t2 = t;
+		}
+
+		tNear = Q_max(tNear, t1);
+		tFar = Q_min(tFar, t2);
+		if (tNear > tFar)
+			return false;
+	}
+
+	return true;
+}
+
 bool CTsugiBot::IsFriendInLineOfFire()
 {
 	UTIL_MakeVectors(pev->punchangle + pev->v_angle);
@@ -957,8 +990,11 @@ bool CTsugiBot::IsFriendInLineOfFire()
 	for (int i = 0; i < Monsters_Count(); i++)
 	{
 		edict_t *pMonster = Monsters_Get(i);
-		Vector toMonster = BodyCenter(pMonster) - target;
-		float along = DotProduct(toMonster, aimDir);
+
+		Vector mins, maxs;
+		MonsterBodyBounds(pMonster, &mins, &maxs);
+
+		float along = DotProduct((mins + maxs) * 0.5f - target, aimDir);
 		if (along <= 0.0f)
 			continue;
 
@@ -966,10 +1002,12 @@ bool CTsugiBot::IsFriendInLineOfFire()
 		if (along > (result.vecEndPos - target).Length() + 64.0f && !IsMonsterEdict(result.pHit))
 			continue;
 
-		float offLine = (toMonster - aimDir * along).Length();
-		Vector size = pMonster->v.absmax - pMonster->v.absmin;
-		float clearance = 0.25f * (size.x + size.y) + 8.0f + 0.05f * along;
-		if (offLine > clearance)
+		// does our aim pass through its whole body, with room for spread that
+		// grows with the distance? (A distance from its center alone misses
+		// the head and feet of anything taller than it is wide.)
+		float margin = 8.0f + 0.05f * along;
+		Vector pad(margin, margin, margin);
+		if (!RayHitsBox(target, aimDir, mins - pad, maxs + pad))
 			continue;
 
 		if (Monster_GetDisposition(pMonster, edict(), false) == MONSTER_FRIENDLY)
