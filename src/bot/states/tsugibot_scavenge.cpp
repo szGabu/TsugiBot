@@ -309,6 +309,14 @@ static bool IsTargetVisible(const CTsugiBot *me, edict_t *pEntity)
 	return result.flFraction == 1.0f || result.pHit == pEntity;
 }
 
+// Is the item in a room behind a door that never opens?
+static bool IsSealedOff(edict_t *pEntity)
+{
+	Vector pos = UTIL_ComputeOrigin(pEntity);
+	CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&pos);
+	return area && NavDoor_IsSealedOff(area);
+}
+
 // Find the most worthwhile thing in sight to collect, or nullptr.
 // Out of sight items are never targeted: the bot doesn't know what it hasn't
 // seen (some are in places nobody can reach, like crossfire's secret room).
@@ -336,8 +344,10 @@ edict_t *ScavengeState::FindTarget(CTsugiBot *me, float minScore)
 		if (!Q_strcmp(STRING(pEntity->v.classname), "item_battery"))
 			score += batteryPriority;
 
-		// the visibility trace is the expensive part: only for a would-be best
-		if (score > bestScore && IsTargetVisible(me, pEntity))
+		// the visibility trace is the expensive part: only for a would-be best.
+		// An item seen through a window in a room behind a door that never
+		// opens is out of reach.
+		if (score > bestScore && !IsSealedOff(pEntity) && IsTargetVisible(me, pEntity))
 		{
 			bestScore = score;
 			best = pEntity;

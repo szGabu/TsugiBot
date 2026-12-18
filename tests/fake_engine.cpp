@@ -114,6 +114,22 @@ static int g_liftRidesUp = 0, g_liftRidesDown = 0, g_liftArrivals = 0, g_liftCal
 static const Vector g_mezzMins(300, -1024, 144), g_mezzMaxs(1024, -300, 160);
 static PlayerState g_player[MAX_PLAYERS + 1];
 
+// "doors" mode: a room in the south wall whose only way in is a func_door
+// nothing ever opens ("secret_door", like crossfire's unused room). The nav
+// mesh goes through it, so bots must learn that it's shut. Halfway through
+// the match the harness slides it open, and bots should then go in. Two
+// more doors stand on the open floor: one a button opens, one a
+// multi_manager fires; neither may be taken for sealed.
+static bool g_doorsMode = false;
+static edict_t *g_secretDoor = nullptr;
+static float g_doorOpenTime = 0.0f;
+static bool g_doorOpened = false;
+static const Vector g_roomMins(-400, -1024, 0), g_roomMaxs(-100, -716, 256);
+static const Vector g_doorMins(-290, -714, 0), g_doorMaxs(-210, -702, 128);
+static float g_doorStallTime = 0.0f;			// bot time spent against the shut door
+static float g_roomTimeShut = 0.0f, g_roomTimeOpen = 0.0f;	// bot time spent in the room
+static std::string g_serverLog;
+
 // Stand-in for CBaseEntity/CBaseMonster: the plugin finds Classify() and
 // IRelationship() through the vtable slots the fake gamedata gives it
 // (Itanium ABI, no virtual destructor: slot 0, 1, 2).
@@ -181,6 +197,16 @@ static void BuildWorld()
 		g_world.push_back({ Vector(-400, -716, 0), Vector(-100, -700, 256) });
 		g_world.push_back({ Vector(-400, -1000, 0), Vector(-384, -700, 256) });
 		g_world.push_back({ Vector(-116, -1000, 0), Vector(-100, -700, 256) });
+	}
+	// the room behind the secret door: side walls, and a front wall with a
+	// doorway (and a lintel over the door)
+	if (g_doorsMode)
+	{
+		g_world.push_back({ Vector(-416, -1024, 0), Vector(-400, -700, 256) });
+		g_world.push_back({ Vector(-100, -1024, 0), Vector(-84, -700, 256) });
+		g_world.push_back({ Vector(-416, -716, 0), Vector(g_doorMins.x, -700, 256) });
+		g_world.push_back({ Vector(g_doorMaxs.x, -716, 0), Vector(-84, -700, 256) });
+		g_world.push_back({ Vector(g_doorMins.x, -716, g_doorMaxs.z), Vector(g_doorMaxs.x, -700, 256) });
 	}
 	// a thin wall the gauss can shoot through
 	if (getenv("HARNESS_THINWALL"))
@@ -588,7 +614,7 @@ static void E_GetBonePosition(const edict_t *, int, float *, float *) {}
 static uint32 E_FunctionFromName(const char *) { return 0; }
 static const char *E_NameForFunction(uint32) { return ""; }
 static void E_ClientPrintf(edict_t *, PRINT_TYPE, const char *s) { if (g_verbose) printf("%s", s); }
-static void E_ServerPrint(const char *s) { printf("%s", s); }
+static void E_ServerPrint(const char *s) { printf("%s", s); if (g_doorsMode) g_serverLog += s; }
 static const char *E_Cmd_Args()
 {
 	ROUTE_RET(const char *, pfnCmd_Args);
@@ -2183,6 +2209,46 @@ static void M_Log(plid_t, const char *fmt, ...) { va_list ap; va_start(ap, fmt);
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
+// "doors" mode: watch the bots around the secret door, and open it on time
+static void UpdateDoors(float dt)
+{
+	if (!g_secretDoor)
+		return;
+
+	if (!g_doorOpened && g_doorOpenTime > 0.0f && g_time >= g_doorOpenTime)
+	{
+		// CBaseDoor::DoorGoUp, all at once: slide it into the west wall
+		g_doorOpened = true;
+		Vector move(g_doorMaxs.x - g_doorMins.x - 4.0f, 0, 0);
+		move = move * -1.0f;
+		g_secretDoor->v.origin = g_secretDoor->v.origin + move;
+		g_secretDoor->v.absmin = g_secretDoor->v.absmin + move;
+		g_secretDoor->v.absmax = g_secretDoor->v.absmax + move;
+		printf("[harness] t=%.1f the secret door opens\n", g_time);
+	}
+
+	for (int i = 1; i <= MAX_PLAYERS; i++)
+	{
+		if (!g_player[i].inUse)
+			continue;
+
+		edict_t *e = &g_edicts[i];
+		Vector pos = e->v.origin;
+		bool alive = e->v.deadflag == DEAD_NO;
+
+		if (alive && pos.x > g_roomMins.x && pos.x < g_roomMaxs.x && pos.y > g_roomMins.y && pos.y < g_roomMaxs.y)
+		{
+			if (g_doorOpened) g_roomTimeOpen += dt;
+			else g_roomTimeShut += dt;
+		}
+
+		// pressed against the shut door, from the outside
+		bool atDoor = pos.x > g_doorMins.x && pos.x < g_doorMaxs.x && pos.y > g_doorMaxs.y && pos.y < g_doorMaxs.y + 24.0f;
+		if (alive && !g_doorOpened && atDoor)
+			g_doorStallTime += dt;
+	}
+}
+
 static void RunFrames(float seconds, float frameTime, std::function<void()> perSecond = nullptr)
 {
 	int frames = (int)(seconds / frameTime);
@@ -2195,6 +2261,7 @@ static void RunFrames(float seconds, float frameTime, std::function<void()> perS
 
 		if (g_monsterMode) UpdateMonsters();
 		if (g_elevatorMode) UpdateLift(frameTime);
+		if (g_doorsMode) UpdateDoors(frameTime);
 		if (g_plugDll.pfnStartFrame) { g_metaGlobals.mres = MRES_IGNORED; g_plugDll.pfnStartFrame(); }
 		E_ServerExecute();
 
@@ -2361,6 +2428,9 @@ int main(int argc, char **argv)
 
 	g_longJumpMode = argc > 2 && !strcmp(argv[2], "longjump");
 	g_elevatorMode = argc > 2 && !strcmp(argv[2], "elevator");
+	g_doorsMode = argc > 2 && !strcmp(argv[2], "doors");
+	if (g_doorsMode)
+		setenv("HARNESS_TIME", "180", 0);	// time to wander off, and to find the way in once it opens
 
 	BuildWorld();
 	BuildEngineTable();
@@ -2477,6 +2547,44 @@ int main(int argc, char **argv)
 		SpawnBrush("func_button", Vector(132, -1024, 40), Vector(160, -1020, 64), nullptr, "lift1");
 		SpawnBrush("func_button", Vector(312, -1024, 196), Vector(340, -1020, 220), nullptr, "lift1");
 	}
+	if (g_doorsMode)
+	{
+		// the key values reach the plugin the way the engine hands them to the game
+		auto keyValue = [](edict_t *e, const char *cls, const char *key, const char *value)
+		{
+			KeyValueData kvd = { (char *)cls, (char *)key, (char *)value, 0 };
+			if (g_plugDll.pfnKeyValue) g_plugDll.pfnKeyValue(e, &kvd);
+		};
+		auto door = [&](const Vector &mins, const Vector &maxs, const char *name)
+		{
+			edict_t *e = SpawnBrush("func_door", mins, maxs, name, nullptr);
+			e->v.movedir = Vector(-1, 0, 0);
+			keyValue(e, "func_door", "classname", "func_door");
+			keyValue(e, "func_door", "targetname", name);
+			keyValue(e, "func_door", "angle", "180");
+			keyValue(e, "func_door", "speed", "100");
+			return e;
+		};
+
+		// nothing names "secret_door": it never opens
+		g_secretDoor = door(g_doorMins, g_doorMaxs, "secret_door");
+
+		// a button opens this one
+		door(Vector(400, 300, 0), Vector(412, 380, 128), "door_button");
+		edict_t *b = SpawnBrush("func_button", Vector(440, 300, 40), Vector(444, 320, 64), nullptr, "door_button");
+		keyValue(b, "func_button", "classname", "func_button");
+		keyValue(b, "func_button", "target", "door_button");
+
+		// a multi_manager fires this one (its keys are the names it fires)
+		door(Vector(400, -380, 0), Vector(412, -300, 128), "door_mm");
+		edict_t *mm = E_CreateEntity();
+		mm->v.classname = E_AllocString("multi_manager");
+		mm->v.targetname = E_AllocString("mm1");
+		keyValue(mm, "multi_manager", "classname", "multi_manager");
+		keyValue(mm, "multi_manager", "targetname", "mm1");
+		keyValue(mm, "multi_manager", "door_mm", "0.5");
+		keyValue(mm, "multi_manager", "door_mm#1", "2");
+	}
 	if (g_plugDllPost.pfnServerActivate) g_plugDllPost.pfnServerActivate(g_edicts, g_numEdicts, MAX_PLAYERS);
 
 	if (!strcmp(mode, "team"))
@@ -2564,6 +2672,10 @@ int main(int argc, char **argv)
 		Console(q);
 	}
 	RunFrames(3.0f, 0.02f);
+
+	// the secret door opens halfway through the match
+	if (g_doorsMode)
+		g_doorOpenTime = g_time + (getenv("HARNESS_TIME") ? atof(getenv("HARNESS_TIME")) : 120.0f) * 0.5f;
 
 	int bots = 0;
 	for (int i = 1; i <= MAX_PLAYERS; i++) if (g_player[i].inUse) bots++;
@@ -2692,6 +2804,21 @@ int main(int argc, char **argv)
 		// a lone bot calls the lift from the top, rides it down and up again
 		// (pressing the button on the lift) and gets off at the top
 		pass = totalMoved > 1000 && g_liftCalls > 0 && g_liftRidesDown > 0 && g_liftRidesUp >= 2 && g_liftArrivals >= 2;
+	}
+	if (g_doorsMode)
+	{
+		bool sorted = g_serverLog.find("Found 3 door(s) on 'harness_box': 1 sealed (") != std::string::npos
+			&& g_serverLog.find("1 button-opened, 0 use-only, 1 other.") != std::string::npos;
+		bool cutOff = g_serverLog.find("area(s) cut off") != std::string::npos && g_serverLog.find(" 0 area(s) cut off") == std::string::npos
+			&& g_serverLog.find("(0 nav link(s) blocked") == std::string::npos;
+		bool unblocked = g_serverLog.find("Sealed door 'secret_door' moved") != std::string::npos;
+		printf("[harness] doors: sorted right=%s, links blocked and room cut off=%s, unblocked once opened=%s\n",
+			sorted ? "yes" : "no", cutOff ? "yes" : "no", unblocked ? "yes" : "no");
+		printf("[harness] doors: bot time against the shut door=%.1fs, in the room while shut=%.1fs, once open=%.1fs\n",
+			g_doorStallTime, g_roomTimeShut, g_roomTimeOpen);
+
+		// bots leave the shut door alone, and go in once it opens
+		pass = pass && sorted && cutOff && unblocked && g_doorStallTime < 1.0f && g_roomTimeShut == 0.0f && g_roomTimeOpen > 0.0f;
 	}
 	if (g_longJumpMode)
 	{

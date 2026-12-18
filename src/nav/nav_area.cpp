@@ -274,6 +274,7 @@ CNavArea::~CNavArea()
 
 	// drop any lift links to or from this area
 	NavLift_OnAreaDestroyed(this);
+	NavDoor_OnAreaDestroyed(this);
 
 	// tell the other areas we are going away
 	NavAreaList::iterator iter;
@@ -925,8 +926,9 @@ void DestroyNavigationMap()
 {
 	CNavArea::m_isReset = true;
 
-	// lift links point at the areas about to go
+	// lift links and blocked door links point at the areas about to go
 	NavLift_OnAreaDestroyed(nullptr);
+	NavDoor_OnAreaDestroyed(nullptr);
 
 	// destroy all hiding spots
 	DestroyHidingSpots();
@@ -3165,6 +3167,10 @@ public:
 	{
 		// if a place is specified, only consider hiding spots from areas in that place
 		if (m_place != UNDEFINED_PLACE && area->GetPlace() != m_place)
+			return true;
+
+		// nobody gets in there: a room behind a door that never opens
+		if (NavDoor_IsSealedOff(area))
 			return true;
 
 		// collect all the hiding spots in this area

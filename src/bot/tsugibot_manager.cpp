@@ -226,6 +226,9 @@ bool CTsugiBotManager::LoadNavigationMap()
 	// link the floors that lifts connect
 	TheLifts.Build();
 
+	// block the ways through doors that never open (after the lifts: those aren't doors)
+	TheDoors.Build();
+
 	return true;
 }
 
@@ -571,6 +574,9 @@ void CTsugiBotManager::StartFrame()
 
 	Monsters_Update();
 	UpdatePlayerTracking();
+
+	// a sealed door that opened after all
+	TheDoors.Update();
 
 	MonitorBotCVars();
 
