@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <stdarg.h>
 #include "../src/amxx/amxx_api.h"
+#include <studio.h>
 
 // ---------------------------------------------------------------------------
 // globals
@@ -530,7 +531,26 @@ static int E_EntOffsetOfPEntity(const edict_t *e) { return (int)((const char *)e
 static int E_IndexOfEdict(const edict_t *e) { return e ? (int)(e - g_edicts) : 0; }
 static edict_t *E_PEntityOfEntIndex(int i) { return (i >= 0 && i < g_numEdicts) ? &g_edicts[i] : nullptr; }
 static edict_t *E_FindEntityByVars(entvars_t *pev) { for (int i = 0; i < g_numEdicts; i++) if (&g_edicts[i].v == pev) return &g_edicts[i]; return nullptr; }
-static void *E_GetModelPtr(edict_t *) { return nullptr; }
+// One studio model with one sequence, for the monsters that use
+// "models/fake_tall.mdl": its animation box is taller than its hull
+static struct { studiohdr_t hdr; mstudioseqdesc_t seq; } g_fakeStudio;
+static int g_modelPtrCalls = 0;
+static void *E_GetModelPtr(edict_t *e)
+{
+	if (!e || !e->v.model || strcmp((const char *)(size_t)e->v.model, "models/fake_tall.mdl"))
+		return nullptr;
+	g_modelPtrCalls++;
+	if (!g_fakeStudio.hdr.id)
+	{
+		g_fakeStudio.hdr.id = (('T' << 24) + ('S' << 16) + ('D' << 8) + 'I');
+		g_fakeStudio.hdr.version = 10;
+		g_fakeStudio.hdr.numseq = 1;
+		g_fakeStudio.hdr.seqindex = (int)offsetof(decltype(g_fakeStudio), seq);
+		g_fakeStudio.seq.bbmin[0] = -20; g_fakeStudio.seq.bbmin[1] = -20; g_fakeStudio.seq.bbmin[2] = 0;
+		g_fakeStudio.seq.bbmax[0] = 20; g_fakeStudio.seq.bbmax[1] = 20; g_fakeStudio.seq.bbmax[2] = 80;
+	}
+	return &g_fakeStudio;
+}
 static int E_RegUserMsg(const char *name, int size) { return 0; }
 static void E_AnimationAutomove(const edict_t *, float) {}
 static void E_GetBonePosition(const edict_t *, int, float *, float *) {}
@@ -1297,6 +1317,8 @@ struct FakeMonster
 	bool attacks;		// claws players in reach
 	int relation;		// what IRelationship() answers ("amxx" mode)
 	bool mustSurvive;	// bots must never hit it
+	int owner;			// >= 0: a projectile (hornet) fired by g_monsters[owner]
+	const char *model;
 	edict_t *edict;
 	FakeEntity *entity;
 	float respawnTime;
@@ -1325,12 +1347,33 @@ static void ReviveMonster(FakeMonster &m)
 	e->v.maxs = Vector(16, 16, 64);
 	e->v.view_ofs = Vector(0, 0, 50);
 	e->v.angles = Vector(0, m.yaw, 0);
+	e->v.owner = nullptr;
+	if (m.model)
+	{
+		e->v.model = E_AllocString(m.model);
+		e->v.modelindex = 1;
+	}
+	if (m.owner >= 0)
+	{
+		// a hornet: tiny, flying, fired by its owner, and it hates players
+		e->v.health = 1;
+		e->v.max_health = 1;
+		e->v.takedamage = DAMAGE_YES;
+		e->v.solid = SOLID_BBOX;
+		e->v.movetype = MOVETYPE_FLY;
+		e->v.mins = Vector(-4, -4, -4);
+		e->v.maxs = Vector(4, 4, 4);
+		e->v.view_ofs = Vector(0, 0, 0);
+		e->v.owner = g_monsters[m.owner].edict;
+	}
 	E_SetOrigin(e, m.origin);
 }
 
-static void SpawnMonster(const char *classname, const Vector &origin, float yaw, bool attacks, int relation, bool mustSurvive)
+static void SpawnMonster(const char *classname, const Vector &origin, float yaw, bool attacks, int relation, bool mustSurvive, int owner = -1, const char *model = nullptr)
 {
 	FakeMonster m = {};
+	m.owner = owner;
+	m.model = model;
 	m.classname = classname;
 	m.origin = origin;
 	m.yaw = yaw;
@@ -2248,12 +2291,17 @@ int main(int argc, char **argv)
 	if (g_monsterMode)
 	{
 		// R_AL -2, R_NO 0, R_DL 1, R_HT 2 (only "amxx" mode asks)
-		SpawnMonster("monster_alien_grunt", Vector(-700, -200, 0), 0.0f, true, 2, false);
+		SpawnMonster("monster_alien_grunt", Vector(-700, -200, 0), 0.0f, true, 2, false, -1, "models/fake_tall.mdl");
 		SpawnMonster("monster_houndeye", Vector(700, 200, 0), 180.0f, true, 1, false);
 		SpawnMonster("monster_zombie", Vector(200, -700, 0), 90.0f, true, 1, false);
 		// friends: never to be shot
 		SpawnMonster("monster_scientist", Vector(-200, 700, 0), 270.0f, false, -2, true);
 		SpawnMonster("monster_barney", Vector(900, 500, 0), 225.0f, false, -2, true);
+		// the alien grunt's hornets, hovering and facing the room: the game
+		// says they hate players, but they're projectiles, never targets.
+		// One by its stock classname, one only by what it is.
+		SpawnMonster("hornet", Vector(-850, 850, 48), 315.0f, false, 1, true, 0);
+		SpawnMonster("monster_test_stinger", Vector(850, -850, 48), 135.0f, false, 1, true, 0);
 
 		if (g_amxxMode)
 		{
@@ -2383,7 +2431,8 @@ int main(int argc, char **argv)
 		printf("[harness] monster attacks on players=%d, IRelationship calls=%d, Classify calls=%d, gamedata loads=%d\n",
 			g_monsterAttacks, g_irelationshipCalls, g_classifyCalls, g_fakeConfigManager.m_loads);
 
-		pass = hostileKills > 0 && friendHits == 0;
+		printf("[harness] model box reads=%d\n", g_modelPtrCalls);
+		pass = hostileKills > 0 && friendHits == 0 && g_modelPtrCalls > 0;
 		if (g_amxxMode)
 			pass = pass && g_irelationshipCalls > 0 && g_fakeConfigManager.m_loads == 1 && g_fakeConfigManager.m_closes == 1;
 		else

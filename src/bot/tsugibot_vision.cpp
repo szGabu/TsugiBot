@@ -310,13 +310,14 @@ bool CTsugiBot::IsVisible(edict_t *pPlayer, bool testFOV, unsigned char *visPart
 	return false;
 }
 
-// Same checks as for a player, placed on the monster's bounding box: its
-// origin is at its feet and its size varies from a headcrab to a gargantua.
+// Same checks as for a player, placed on the box around the monster's model:
+// its origin is at its feet and its size varies from a headcrab to a
+// gargantua. CHEST is its center of mass.
 bool CTsugiBot::IsMonsterVisible(edict_t *pMonster, bool testFOV, unsigned char *visParts) const
 {
-	const Vector &mins = pMonster->v.absmin;
-	const Vector &maxs = pMonster->v.absmax;
-	Vector center = BodyCenter(pMonster);
+	Vector mins, maxs;
+	MonsterBodyBounds(pMonster, &mins, &maxs);
+	Vector center = (mins + maxs) * 0.5f;
 	float height = maxs.z - mins.z;
 	unsigned char testVisParts = NONE;
 
@@ -912,7 +913,7 @@ edict_t *CTsugiBot::FindMostDangerousThreat()
 		if (pMonster->v.flags & FL_NOTARGET)
 			continue;
 
-		Vector d = pev->origin - BodyCenter(pMonster);
+		Vector d = pev->origin - MonsterCenterOfMass(pMonster);
 		float distSq = d.LengthSquared();
 
 		// we don't look this far

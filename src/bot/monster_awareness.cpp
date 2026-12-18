@@ -2,10 +2,41 @@
 
 #include "tsugibot_common.h"
 #include "bot/monster_awareness.h"
+#include <studio.h>
 
 // ---------------------------------------------------------------------------
 // Entity helpers
 // ---------------------------------------------------------------------------
+bool IsMonsterProjectile(const edict_t *pEdict)
+{
+	const char *classname = STRING(pEdict->v.classname);
+	if (classname && !Q_stricmp(classname, "hornet"))
+		return true;
+
+	// any mod's version of it: fired by something, small, and flying or
+	// bouncing instead of walking. A snark counts only until its first
+	// bounce (the game clears its owner then), a monstermaker's flying
+	// spawns are too big, a gonarch's baby headcrabs walk.
+	switch (pEdict->v.movetype)
+	{
+	case MOVETYPE_FLY:
+	case MOVETYPE_FLYMISSILE:
+	case MOVETYPE_TOSS:
+	case MOVETYPE_BOUNCE:
+	case MOVETYPE_BOUNCEMISSILE:
+		break;
+	default:
+		return false;
+	}
+
+	if (FNullEnt(pEdict->v.owner))
+		return false;
+
+	const float maxProjectileSize = 16.0f;
+	Vector size = pEdict->v.maxs - pEdict->v.mins;
+	return size.x <= maxProjectileSize && size.y <= maxProjectileSize && size.z <= maxProjectileSize;
+}
+
 bool IsMonsterAlive(const edict_t *pEdict)
 {
 	if (!IsMonsterEdict(pEdict) || !IsValidEdict(pEdict))
@@ -33,10 +64,96 @@ bool IsCombatantAlive(const edict_t *pEdict)
 	return IsMonsterAlive(pEdict);
 }
 
+// The sequence bounding box of a studio model, relative to its origin.
+// False for anything that isn't a sane .mdl.
+static bool GetSequenceBox(const edict_t *pEdict, Vector *mins, Vector *maxs)
+{
+	// GetModelPtr() is only safe on studio models: the engine aborts on a
+	// brush model, and sprites have no sequences
+	const char *model = STRING(pEdict->v.model);
+	if (!pEdict->v.modelindex || !model)
+		return false;
+
+	size_t len = Q_strlen(model);
+	if (len < 4 || Q_stricmp(model + len - 4, ".mdl"))
+		return false;
+
+	const studiohdr_t *hdr = (const studiohdr_t *)GET_MODEL_PTR(const_cast<edict_t *>(pEdict));
+	if (!hdr)
+		return false;
+
+	const int studioId = (('T' << 24) + ('S' << 16) + ('D' << 8) + 'I');
+	const int studioVersion = 10;
+	if (hdr->id != studioId || hdr->version != studioVersion || hdr->numseq <= 0 || hdr->seqindex <= 0)
+		return false;
+
+	int seq = pEdict->v.sequence;
+	if (seq < 0 || seq >= hdr->numseq)
+		seq = 0;
+
+	const mstudioseqdesc_t *desc = reinterpret_cast<const mstudioseqdesc_t *>(reinterpret_cast<const byte *>(hdr) + hdr->seqindex) + seq;
+
+	float scale = (pEdict->v.scale > 0.0f) ? pEdict->v.scale : 1.0f;
+	*mins = Vector(desc->bbmin[0], desc->bbmin[1], desc->bbmin[2]) * scale;
+	*maxs = Vector(desc->bbmax[0], desc->bbmax[1], desc->bbmax[2]) * scale;
+
+	// an empty or absurd box (a broken or compiled-wrong model): use the hull
+	const float minSize = 2.0f, maxSize = 1024.0f;
+	for (int i = 0; i < 3; i++)
+	{
+		float size = (*maxs)[i] - (*mins)[i];
+		if (size < minSize || size > maxSize)
+			return false;
+	}
+
+	return true;
+}
+
+void MonsterBodyBounds(const edict_t *pEdict, Vector *mins, Vector *maxs)
+{
+	Vector lo, hi;
+	if (!GetSequenceBox(pEdict, &lo, &hi))
+	{
+		*mins = pEdict->v.absmin;
+		*maxs = pEdict->v.absmax;
+		return;
+	}
+
+	// turn the box by the monster's yaw (models are drawn with it; pitch and
+	// roll are left out, monsters seldom use them) and keep the box around it
+	float yaw = Q_deg2rad(pEdict->v.angles.y);
+	float c = Q_cos(yaw), s = Q_sin(yaw);
+
+	Vector2D cornerMin(9999999.0f, 9999999.0f), cornerMax(-9999999.0f, -9999999.0f);
+	for (int i = 0; i < 4; i++)
+	{
+		float x = (i & 1) ? hi.x : lo.x;
+		float y = (i & 2) ? hi.y : lo.y;
+		float wx = x * c - y * s;
+		float wy = x * s + y * c;
+
+		cornerMin.x = Q_min(cornerMin.x, wx);
+		cornerMin.y = Q_min(cornerMin.y, wy);
+		cornerMax.x = Q_max(cornerMax.x, wx);
+		cornerMax.y = Q_max(cornerMax.y, wy);
+	}
+
+	const Vector &origin = pEdict->v.origin;
+	*mins = Vector(origin.x + cornerMin.x, origin.y + cornerMin.y, origin.z + lo.z);
+	*maxs = Vector(origin.x + cornerMax.x, origin.y + cornerMax.y, origin.z + hi.z);
+}
+
+Vector MonsterCenterOfMass(const edict_t *pEdict)
+{
+	Vector mins, maxs;
+	MonsterBodyBounds(pEdict, &mins, &maxs);
+	return (mins + maxs) * 0.5f;
+}
+
 Vector CombatantCenter(const edict_t *pEdict)
 {
 	if (IsMonsterEdict(pEdict))
-		return BodyCenter(pEdict);
+		return MonsterCenterOfMass(pEdict);
 
 	return pEdict->v.origin;
 }
@@ -178,7 +295,7 @@ void Monsters_Update()
 		if (!pEdict || pEdict->free)
 			continue;
 
-		if (IsMonsterAlive(pEdict))
+		if (IsMonsterAlive(pEdict) && !IsMonsterProjectile(pEdict))
 			s_liveMonsters.push_back(pEdict);
 	}
 }
@@ -389,7 +506,7 @@ static bool GetGameRelationship(edict_t *pMonster, edict_t *pBot, MonsterRecord 
 // ---------------------------------------------------------------------------
 MonsterDisposition Monster_GetDisposition(edict_t *pMonster, edict_t *pBot, bool canLook)
 {
-	if (!pBot || !IsMonsterAlive(pMonster))
+	if (!pBot || !IsMonsterAlive(pMonster) || IsMonsterProjectile(pMonster))
 		return MONSTER_NEUTRAL;
 
 	MonsterRecord *rec = GetRecord(pMonster);

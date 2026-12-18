@@ -142,6 +142,8 @@ Other mod related behavior:
 - **Monsters.** Bots see, hear and shoot `FL_MONSTER` entities. There are two ways to decide if a monster is hostile:
   - *Safe logic* (every load mode): a live monster is hostile once it has seen the bot, or has hurt a player. A short table of classnames marks friendly monsters (scientists, security guards, ...) and harmless ambient ones (cockroaches, the G-Man, ...), which only turn hostile by hurting a player.
   - *The game's own answer* (only when TsugiBot is loaded as an **AMX Mod X module**): the monster's `IRelationship()` is called through the vtable slot taken from AMXX's `common.games` gamedata. If only `classify` is known, the stock Half-Life relationship table is used. If the gamedata doesn't cover the mod, the safe logic is used.
+  - Projectiles that the game flags as monsters, like hornets, are never targets, whatever their relationship says. A projectile is a hornet by classname, or any small flying or bouncing monster with an owner, which covers other mods' versions of it.
+  - Bots aim at a monster's center of mass: the middle of its model in the current animation, read from the `.mdl`, rather than its hull, which often doesn't match the model (a gargantua's hull is a 64 unit cube). Splash weapons still aim at the feet, and when the middle is behind cover bots aim at the top or bottom that shows.
 
   `tsugibot_about` shows which source is active.
 

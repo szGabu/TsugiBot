@@ -34,13 +34,30 @@ inline bool IsMonsterEdict(const edict_t *pEdict)
 	return pEdict && !pEdict->free && (pEdict->v.flags & FL_MONSTER) && !(pEdict->v.flags & (FL_CLIENT | FL_FAKECLIENT));
 }
 
+// A projectile that the game flags as a monster, like a hornet: a small
+// flying or bouncing entity that something fired. The game says hornets hate
+// players (IRelationship() answers R_DL, and they face whoever they chase,
+// so the safe logic would say they spotted the bot too), but they're not
+// worth a bullet: never a target, never in the live monster list.
+bool IsMonsterProjectile(const edict_t *pEdict);
+
 bool IsMonsterAlive(const edict_t *pEdict);
+
+// World-space box around the monster's model in its current animation (the
+// sequence bounding box from its .mdl, turned by its yaw). The hull from
+// absmin/absmax often doesn't match the model: a gargantua, an alien grunt
+// or a controller all have a 64 unit cube as hull. Falls back to the hull
+// when the model can't be read.
+void MonsterBodyBounds(const edict_t *pEdict, Vector *mins, Vector *maxs);
+
+// The middle of MonsterBodyBounds(): the monster's center of mass
+Vector MonsterCenterOfMass(const edict_t *pEdict);
 
 // player or monster, alive
 bool IsCombatantAlive(const edict_t *pEdict);
 
 // the point to aim at / measure from: the origin for players (it is their
-// center), the bounding box center for monsters (their origin is at the feet)
+// center), the center of mass for monsters (their origin is at the feet)
 Vector CombatantCenter(const edict_t *pEdict);
 
 // where the player or monster is facing (view angles for players, body
