@@ -272,6 +272,9 @@ CNavArea::~CNavArea()
 	if (m_isReset)
 		return;
 
+	// drop any lift links to or from this area
+	NavLift_OnAreaDestroyed(this);
+
 	// tell the other areas we are going away
 	NavAreaList::iterator iter;
 	for (iter = TheNavAreaList.begin(); iter != TheNavAreaList.end(); iter++)
@@ -921,6 +924,9 @@ void DestroyLadders()
 void DestroyNavigationMap()
 {
 	CNavArea::m_isReset = true;
+
+	// lift links point at the areas about to go
+	NavLift_OnAreaDestroyed(nullptr);
 
 	// destroy all hiding spots
 	DestroyHidingSpots();

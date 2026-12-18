@@ -356,12 +356,12 @@ void CTsugiBot::Attack(edict_t *victim)
 	m_attackState.OnEnter(this);
 
 	// cheat a bit and give the bot the initial location of its victim
-	m_lastEnemyPosition = victim->v.origin;
+	m_lastEnemyPosition = CombatantCenter(victim);
 	m_lastSawEnemyTimestamp = gpGlobals->time;
 	m_aimSpreadTimestamp = gpGlobals->time;
 
 	// compute the angle difference between where are looking, and where we need to look
-	Vector toEnemy = victim->v.origin - pev->origin;
+	Vector toEnemy = CombatantCenter(victim) - pev->origin;
 	Vector idealAngle = UTIL_VecToAngles(toEnemy);
 
 #ifdef REGAMEDLL_FIXES

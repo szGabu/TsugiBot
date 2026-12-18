@@ -29,6 +29,7 @@
 #pragma once
 
 #include <list>
+#include <vector>
 
 class CNavArea;
 
@@ -446,6 +447,25 @@ private:
 
 extern NavAreaList TheNavAreaList;
 
+// Lifts (func_door / func_plat elevators) connect the areas at their two
+// stops. These links live outside the areas, are never saved in the .nav
+// file, and are rebuilt from the map's entities every time the mesh loads
+// (see tsugibot_lift.cpp).
+struct NavLiftLink
+{
+	CNavArea *area;		// the area the lift takes us to
+	int lift;			// index of the lift in TheLifts
+};
+typedef std::vector<NavLiftLink> NavLiftLinkList;
+
+const NavLiftLinkList *GetNavLiftLinks(const CNavArea *area);	// lift links leaving 'area', or null
+void NavLift_OnAreaDestroyed(const CNavArea *area);
+
+// How the area handed to a path cost functor is entered from its parent.
+// Set by NavAreaBuildPath() right before each cost call, so a functor can
+// tell a lift ride apart from a walk or a drop between the same two areas.
+extern NavTraverseType g_navBuildPathHow;
+
 inline bool CNavArea::IsDegenerate() const
 {
 	return (m_extent.lo.x >= m_extent.hi.x || m_extent.lo.y >= m_extent.hi.y);
@@ -704,6 +724,11 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 		};
 
 		int ladderTopDir = AHEAD;
+
+		bool searchLifts = false;
+		const NavLiftLinkList *liftList = nullptr;
+		size_t liftIter = 0;
+
 		while (true)
 		{
 			CNavArea *newArea = nullptr;
@@ -746,14 +771,17 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 					continue;
 			}
 			// search ladders
-			else
+			else if (!searchLifts)
 			{
 				if (ladderIter == ladderList->end())
 				{
 					if (!ladderUp)
 					{
-						// checked both ladder directions - done
-						break;
+						// checked both ladder directions - lifts next
+						searchLifts = true;
+						liftList = GetNavLiftLinks(area);
+						liftIter = 0;
+						continue;
 					}
 					else
 					{
@@ -803,11 +831,24 @@ bool NavAreaBuildPath(CNavArea *startArea, CNavArea *goalArea, const Vector *goa
 				if (!newArea)
 					continue;
 			}
+			// search lifts
+			else
+			{
+				if (!liftList || liftIter >= liftList->size())
+				{
+					// checked everything - done
+					break;
+				}
+
+				newArea = (*liftList)[liftIter++].area;
+				how = GO_LIFT;
+			}
 
 			// don't backtrack
 			if (newArea == area)
 				continue;
 
+			g_navBuildPathHow = how;
 			real_t newCostSoFar = costFunc(newArea, area, ladder);
 
 			// check if cost functor says this area is a dead-end

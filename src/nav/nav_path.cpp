@@ -117,6 +117,12 @@ bool CNavPath::ComputePathPositions()
 				return false;
 			}
 		}
+		// ride a lift: aim for the middle of the area it takes us to
+		else
+		{
+			to->ladder = nullptr;
+			to->pos = *to->area->GetCenter();
+		}
 	}
 
 	return true;

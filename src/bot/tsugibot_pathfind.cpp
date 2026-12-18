@@ -97,6 +97,34 @@ bool CTsugiBot::ComputePathPositions()
 				}
 			}
 		}
+		// to get to next area, must ride a lift
+		else if (to->how == GO_LIFT)
+		{
+			to->ladder = nullptr;
+
+			CLift *lift = TheLifts.GetLift(TheLifts.GetLinkLift(from->area, to->area));
+			if (!lift || !lift->IsValid())
+			{
+				PrintIfWatched("ERROR: Can't find lift in path\n");
+				return false;
+			}
+
+			// where we step off: the spot of the next area nearest the lift,
+			// a little way in if that area is beside the lift and not on it
+			Vector center = lift->GetCenter();
+			to->area->GetClosestPointOnArea(&center, &to->pos);
+
+			if (!lift->IsInFootprint(to->pos))
+			{
+				Vector2D out(to->pos.x - center.x, to->pos.y - center.y);
+				out.NormalizeInPlace();
+
+				Vector inside(to->pos.x + out.x * (HalfHumanWidth + 8.0f), to->pos.y + out.y * (HalfHumanWidth + 8.0f), to->pos.z);
+				to->area->GetClosestPointOnArea(&inside, &to->pos);
+			}
+
+			to->pos.z = to->area->GetZ(&to->pos);
+		}
 		// to get to next area, must go up a ladder
 		else if (to->how == GO_LADDER_UP)
 		{
@@ -872,7 +900,7 @@ int CTsugiBot::FindPathPoint(float aheadRange, Vector *point, int *prevIndex)
 
 	// if we hit a ladder, stop, or jump area, must stop (dont use ladder behind us)
 	if (startIndex > m_pathIndex && startIndex < m_pathLength
-		&& (m_path[startIndex].ladder || (m_path[startIndex].area->GetAttributes() & NAV_JUMP)))
+		&& IsPathBreak(startIndex))
 	{
 		*point = m_path[startIndex].pos;
 		return startIndex;
@@ -883,7 +911,7 @@ int CTsugiBot::FindPathPoint(float aheadRange, Vector *point, int *prevIndex)
 		startIndex = m_pathLength - 1;
 
 	// if we hit a ladder, stop, or jump area, must stop
-	if (startIndex < m_pathLength && (m_path[startIndex].ladder || (m_path[startIndex].area->GetAttributes() & NAV_JUMP)))
+	if (startIndex < m_pathLength && IsPathBreak(startIndex))
 	{
 		*point = m_path[startIndex].pos;
 		return startIndex;
@@ -938,7 +966,7 @@ int CTsugiBot::FindPathPoint(float aheadRange, Vector *point, int *prevIndex)
 		}
 
 		// if we encounter a ladder or jump area, we must stop
-		if (i < m_pathLength && (m_path[i].ladder || (m_path[i].area->GetAttributes() & NAV_JUMP)))
+		if (i < m_pathLength && IsPathBreak(i))
 			break;
 
 		// Check straight-line path from our current position to this position
@@ -1019,7 +1047,7 @@ int CTsugiBot::FindPathPoint(float aheadRange, Vector *point, int *prevIndex)
 			{
 				toPoint.x = m_path[i].pos.x - pev->origin.x;
 				toPoint.y = m_path[i].pos.y - pev->origin.y;
-				if (m_path[i].ladder || (m_path[i].area->GetAttributes() & NAV_JUMP) || toPoint.IsLengthGreaterThan(epsilon))
+				if (IsPathBreak(i) || toPoint.IsLengthGreaterThan(epsilon))
 				{
 					*point = m_path[i].pos;
 					startIndex = i;
@@ -1048,6 +1076,12 @@ void CTsugiBot::SetPathIndex(int newIndex)
 	if (m_path[m_pathIndex].ladder)
 	{
 		SetupLadderMovement();
+	}
+	else if (m_path[m_pathIndex].how == GO_LIFT)
+	{
+		m_spotEncounter = nullptr;
+		m_pathLadder = nullptr;
+		SetupLiftMovement();
 	}
 	else
 	{
@@ -1291,6 +1325,13 @@ CTsugiBot::PathResult CTsugiBot::UpdatePathMovement(bool allowSpeedChange)
 	if (m_pathLength == 0)
 		return PATH_FAILURE;
 
+	// so can lifts, which override path movement while we wait for them and ride them
+	if (UpdateLiftMovement())
+		return PROGRESSING;
+
+	if (m_pathLength == 0)
+		return PATH_FAILURE;
+
 	// we are not supposed to be on a ladder - if we are, jump off
 	if (IsOnLadder())
 		Jump(MUST_JUMP);
@@ -1440,7 +1481,7 @@ CTsugiBot::PathResult CTsugiBot::UpdatePathMovement(bool allowSpeedChange)
 				}
 
 				// if we are coming up to a ladder or a jump, look at it
-				if (m_path[i].ladder || (m_path[i].area->GetAttributes() & NAV_JUMP))
+				if (IsPathBreak(i))
 				{
 					toGoal = m_path[i].pos - pev->origin;
 					break;
@@ -1764,6 +1805,9 @@ bool CTsugiBot::ComputePath(CNavArea *goalArea, const Vector *goal, RouteType ro
 		SetupLadderMovement();
 	else
 		m_pathLadder = nullptr;
+
+	if (m_path[1].how == GO_LIFT)
+		SetupLiftMovement();
 
 	return true;
 }
