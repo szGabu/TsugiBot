@@ -192,7 +192,7 @@ Place CTsugiBot::GetPlace() const
 	return UNDEFINED_PLACE;
 }
 
-void CTsugiBot::MoveTowardsPosition(const Vector *pos)
+void CTsugiBot::MoveTowardsPosition(const Vector *pos, bool allowJump)
 {
 	// Jump up on ledges
 	// Because we may not be able to get to our goal position and enter the next
@@ -202,7 +202,7 @@ void CTsugiBot::MoveTowardsPosition(const Vector *pos)
 
 	// NOTE: We need to do this frequently to catch edges at the right time
 	// TODO: Look ahead *along path* instead of straight line
-	if ((!m_lastKnownArea || !(m_lastKnownArea->GetAttributes() & NAV_NO_JUMP))
+	if (allowJump && (!m_lastKnownArea || !(m_lastKnownArea->GetAttributes() & NAV_NO_JUMP))
 		&& pev->movetype != MOVETYPE_FLY && !m_isJumpCrouching)
 	{
 		float ground;

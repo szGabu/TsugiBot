@@ -10,6 +10,8 @@ TsugiBots **do not need waypoints**. They navigate with a `.nav` navigation mesh
 - No waypoint files. The navigation mesh is loaded from `maps/<mapname>.nav` when the map starts, and built automatically if it doesn't exist.
 - Bots see and hear (footsteps, gunfire, noises), investigate, hide, hunt, follow human teammates, collect items and use wall chargers.
 - Bots that carry the long jump module use it all the time: down long straight stretches of their path, and from side to side towards their target in a fight. Every jump is checked first so it never ends in a wall, a pit, lava or a fall that hurts.
+- Bots use lifts. Vertical `func_door` and `func_plat` elevators are found when the map loads and their two floors are linked in the navigation mesh, so bots plan routes through them. A bot calls the lift with its button when it's on the other floor, waits beside the shaft instead of walking into it, presses the button once aboard (from the lift itself when it can reach it), rides, and steps off at the top. Buttons are found through `trigger_relay` and `multi_manager` too. A bot that can't get a lift to move within 30 seconds leaves it alone for a minute.
+- Bots know which doors never open. A `func_door` or `func_door_rotating` with a name that no entity of the map fires or refers to, that can't be touched, used or shot open and doesn't start open, is sealed: the navigation links through it are blocked in memory (the `.nav` file is never changed), and the rooms only reachable through it are left out of hunting, hiding and item collecting. A door the plugin can't be sure about counts as openable. Sealed doors are checked every few seconds, and one that moves after all (a plugin opened it, say) is a way through again for the rest of the map.
 - Bots recognize and fight monsters (`FL_MONSTER` entities), with optional help from AMX Mod X.
 - Per-mod tuning: arena style for Half-Life Deathmatch and similar, and tactical style for slower paced games.
 - Bot personalities come from a `BotProfile.db` file, in the same format as the Counter-Strike: Condition Zero one.
@@ -142,6 +144,8 @@ Other mod related behavior:
 - **Monsters.** Bots see, hear and shoot `FL_MONSTER` entities. There are two ways to decide if a monster is hostile:
   - *Safe logic* (every load mode): a live monster is hostile once it has seen the bot, or has hurt a player. A short table of classnames marks friendly monsters (scientists, security guards, ...) and harmless ambient ones (cockroaches, the G-Man, ...), which only turn hostile by hurting a player.
   - *The game's own answer* (only when TsugiBot is loaded as an **AMX Mod X module**): the monster's `IRelationship()` is called through the vtable slot taken from AMXX's `common.games` gamedata. If only `classify` is known, the stock Half-Life relationship table is used. If the gamedata doesn't cover the mod, the safe logic is used.
+  - Projectiles that the game flags as monsters, like hornets, are never targets, whatever their relationship says. A projectile is a hornet by classname, or any small flying or bouncing monster with an owner, which covers other mods' versions of it.
+  - Bots aim at a monster's center of mass: the middle of its model in the current animation, read from the `.mdl`, rather than its hull, which often doesn't match the model (a gargantua's hull is a 64 unit cube). Splash weapons still aim at the feet, and when the middle is behind cover bots aim at the top or bottom that shows.
 
   `tsugibot_about` shows which source is active.
 

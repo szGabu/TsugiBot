@@ -52,9 +52,14 @@ void CTsugiBot::Upkeep()
 
 			if (IsEnemyVisible() && IsMonsterEdict(m_enemy))
 			{
+				// always the center of mass, the middle of the model in its
+				// current animation (not the hull, which often doesn't fit it)
+				Vector mins, maxs;
+				MonsterBodyBounds(m_enemy, &mins, &maxs);
+				Vector center = (mins + maxs) * 0.5f;
+
 				// monsters move by stepping their origin, so their velocity
 				// is usually zero: lead with it only when there is one
-				Vector center = BodyCenter(m_enemy);
 				if (GetProfile()->GetSkill() > 0.5f)
 				{
 					const float k = 3.0f;
@@ -66,14 +71,16 @@ void CTsugiBot::Upkeep()
 				// splash weapons go for the feet, lobbed over the distance
 				const float lift = GetProjectileLift(GetActiveWeapon(), (center - pev->origin).Length());
 				if (lift > 0.0f)
-					m_aimSpot.z = m_enemy->v.absmin.z + lift;
+					m_aimSpot.z = mins.z + lift;
 				else if (!IsEnemyPartVisible(CHEST))
 				{
-					// only the top or the bottom shows
+					// the center of mass is behind cover: only the top or the
+					// bottom shows (the same spots IsMonsterVisible() tests)
+					const float inset = Q_min(8.0f, (maxs.z - mins.z) * 0.25f);
 					if (IsEnemyPartVisible(HEAD))
-						m_aimSpot.z = m_enemy->v.absmax.z - Q_min(8.0f, (m_enemy->v.absmax.z - m_enemy->v.absmin.z) * 0.25f);
+						m_aimSpot.z = maxs.z - inset;
 					else if (IsEnemyPartVisible(FEET))
-						m_aimSpot.z = m_enemy->v.absmin.z + Q_min(8.0f, (m_enemy->v.absmax.z - m_enemy->v.absmin.z) * 0.25f);
+						m_aimSpot.z = mins.z + inset;
 				}
 			}
 			else if (IsEnemyVisible())

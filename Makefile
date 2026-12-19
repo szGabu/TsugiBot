@@ -39,9 +39,11 @@ SRCS = \
 	src/bot/monster_awareness.cpp \
 	src/bot/player_appearance.cpp \
 	src/bot/tsugibot.cpp \
+	src/bot/tsugibot_door.cpp \
 	src/bot/tsugibot_init.cpp \
 	src/bot/tsugibot_event.cpp \
 	src/bot/tsugibot_learn.cpp \
+	src/bot/tsugibot_lift.cpp \
 	src/bot/tsugibot_longjump.cpp \
 	src/bot/tsugibot_listen.cpp \
 	src/bot/tsugibot_manager.cpp \
@@ -156,7 +158,9 @@ clean:
 # generates a nav mesh for a box-shaped test map and runs bot matches.
 # "monsters" adds FL_MONSTER entities, "amxx" loads the plugin the way AMX
 # Mod X does (with a fake gamedata), "dual" loads two copies at once,
-# "longjump" gives everyone the long jump module and adds a deadly pit.
+# "longjump" gives everyone the long jump module and adds a deadly pit,
+# "elevator" adds a mezzanine only a button-operated lift reaches, "doors"
+# adds a room behind a door nothing opens (until the harness slides it open).
 TEST_FLAGS = -m32 -std=gnu++14 -O1 -w -fpermissive -I$(METAMOD_DIR) \
 	-I$(HLSDK_DIR)/dlls -I$(HLSDK_DIR)/engine -I$(HLSDK_DIR)/common \
 	-I$(HLSDK_DIR)/public -I$(HLSDK_DIR)/pm_shared
@@ -170,4 +174,5 @@ test: $(LINUX_TARGET) $(OUTDIR)/fake_engine
 		./fake_engine ./$(NAME)_i386.so items && ./fake_engine ./$(NAME)_i386.so gauss && \
 		./fake_engine ./$(NAME)_i386.so altfire && ./fake_engine ./$(NAME)_i386.so monsters && \
 		./fake_engine ./$(NAME)_i386.so amxx && ./fake_engine ./$(NAME)_i386.so dual && \
-		./fake_engine ./$(NAME)_i386.so longjump
+		./fake_engine ./$(NAME)_i386.so longjump && ./fake_engine ./$(NAME)_i386.so elevator && \
+		./fake_engine ./$(NAME)_i386.so doors
