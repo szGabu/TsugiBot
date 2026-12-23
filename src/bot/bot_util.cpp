@@ -162,67 +162,6 @@ const char *GetPlayerName(const edict_t *pPlayer)
 	return STRING(pPlayer->v.netname);
 }
 
-// Team handling for arbitrary HL mods:
-//   * mp_teamplay 0 (or missing)   -> everybody is on their own (team 0)
-//   * pev->team set by the mod      -> use it
-//   * otherwise ("model" teams, as in HLDM teamplay) -> map the team/model
-//     key to a small stable number
-static int TeamNameToNumber(const char *name)
-{
-	static char s_teamNames[32][32];
-	static int s_teamCount = 0;
-
-	if (!name || !name[0])
-		return 0;
-
-	for (int i = 0; i < s_teamCount; i++)
-	{
-		if (!Q_stricmp(s_teamNames[i], name))
-			return i + 1;
-	}
-
-	if (s_teamCount >= 32)
-		return 0;
-
-	Q_strlcpy(s_teamNames[s_teamCount], name, sizeof(s_teamNames[0]));
-	return ++s_teamCount;
-}
-
-int GetPlayerTeam(const edict_t *pPlayer)
-{
-	if (!pPlayer)
-		return 0;
-
-	static cvar_t *s_teamplay = nullptr;
-	if (!s_teamplay)
-		s_teamplay = CVAR_GET_POINTER("mp_teamplay");
-
-	if (!s_teamplay || s_teamplay->value <= 0.0f)
-		return 0;
-
-	if (pPlayer->v.team != 0)
-		return pPlayer->v.team;
-
-	char *infobuffer = GET_INFOKEYBUFFER(const_cast<edict_t *>(pPlayer));
-	const char *team = INFOKEY_VALUE(infobuffer, (char *)"team");
-	if (!team || !team[0])
-		team = INFOKEY_VALUE(infobuffer, (char *)"model");
-
-	return TeamNameToNumber(team);
-}
-
-bool ArePlayersTeammates(const edict_t *a, const edict_t *b)
-{
-	if (a == b)
-		return true;
-
-	int teamA = GetPlayerTeam(a);
-	if (teamA == 0)
-		return false;
-
-	return teamA == GetPlayerTeam(b);
-}
-
 int UTIL_ClientsInGame()
 {
 	int count = 0;

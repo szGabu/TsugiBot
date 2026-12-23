@@ -131,14 +131,17 @@ TsugiBot groups each mod into a **game kind**, and the AI reads its tuning from 
 | Game kind | Style | Detected for these game directories |
 | --- | --- | --- |
 | `arena` | Fast paced deathmatch. Bots never sneak, always dodge while fighting (including jumps), rarely camp, keep their combat range at every skill level, and collect items and use wall chargers between fights. | `valve` (Half-Life Deathmatch), `gearbox` (Opposing Force), `ag` (Adrenaline Gamer), `dmc` (Deathmatch Classic) |
+| `coop` | Players against monsters. Every player is an ally. Otherwise plays like `arena` for now. | `svencoop` (Sven Co-op) |
 | `tactical` | The original CSBot behavior: walking near goals, crouching and holding while attacking, camping with low morale or a sniper rifle, retreating when pinned down. | `cstrike`, `czero`, `dod` |
 
-Tactical games have CS-Specific behavior stripped, so normal CSBots may be more useful in your use case. Games that aren't in this table play as `arena`, and it will be notified in the server's console. Set `tsugibot_gamekind` to `arena` or `tactical` to override the detection.
+Tactical games have CS-Specific behavior stripped, so normal CSBots may be more useful in your use case. Games that aren't in this table play as `arena`, and it will be notified in the server's console. Set `tsugibot_gamekind` to `arena`, `coop` or `tactical` to override the detection.
 
 Other mod related behavior:
 
 - **Long jump.** A bot has the long jump module when its `slj` physics key is `1`. That is the key the game sets on pickup and the player movement code reads back, in every mod built on the Half-Life player movement code, so no mod is special-cased. Bots launch it the way players do (duck and jump while moving) and simulate the jump's arc against the map and the navigation mesh before every jump.
-- **Teams.** Team games (`mp_teamplay`) pick a bot's team through its player model.
+- **Teams.** Bots read each player's team from the `TeamInfo` message (the one that fills the scoreboard), then from `pev->team`, and in `mp_teamplay` games from the player model.
+  - In `coop` games, or with the engine's `coop` cvar on, every player is an ally, bots included. For a player versus player map in a co-op mod, set `tsugibot_gamekind` to `arena`.
+  - In `arena` games with `mp_teamplay 0`, teams count once two different ones are playing. Until then, and in mods that put everyone on one scoreboard team or name it after the player model, it's a free for all.
 - **Weapons.** Bots know the Half-Life deathmatch weapons (9mmAR, shotgun, 357, crossbow, RPG, gauss, egon, and so on), including alt-fire. `WeaponPreference` in a profile may list weapons of several mods, since unknown names are ignored.
 - **Models.** Mods whose `liblist.gam` sets `"nomodels" "1"` ignore model and color settings, and keep the game's own.
 - **Monsters.** Bots see, hear and shoot `FL_MONSTER` entities. There are two ways to decide if a monster is hostile:

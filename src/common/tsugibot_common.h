@@ -77,7 +77,7 @@
 #define DbgAssert(x) ((void)0)
 #define NOXREF
 
-#define TSUGIBOT_VERSION "0.4.0"
+#define TSUGIBOT_VERSION "0.5.0"
 #define TSUGIBOT_LOGTAG  "TSUGIBOT"
 
 // ---------------------------------------------------------------------------
@@ -175,7 +175,7 @@ bool IsPlayerBot(const edict_t *pPlayer);              // fake client
 bool IsPlayerSpectator(const edict_t *pPlayer);        // HLTV / observer
 inline Vector EyePosition(const edict_t *pEdict) { return pEdict->v.origin + pEdict->v.view_ofs; }
 inline Vector BodyCenter(const edict_t *pEdict) { return (pEdict->v.absmin + pEdict->v.absmax) * 0.5f; }
-int GetPlayerTeam(const edict_t *pPlayer);             // 0 == no team (free for all)
+int GetPlayerTeam(const edict_t *pPlayer);             // 0 == no team (free for all), see player_teams.h
 bool ArePlayersTeammates(const edict_t *a, const edict_t *b);
 const char *GetPlayerName(const edict_t *pPlayer);
 inline bool UTIL_IsValidPlayer(const edict_t *pPlayer) { return IsPlayerConnected(pPlayer); }

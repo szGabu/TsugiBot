@@ -47,7 +47,7 @@ static const GameKindProfile s_profiles[NUM_GAME_KINDS] =
 		false,			// useLongJump
 	},
 
-	// GAMEKIND_COOP: placeholder, plays like Arena until it gets its own tuning
+	// GAMEKIND_COOP: players are allies (see player_teams.h), tuned like Arena until it gets its own
 	{
 		"coop",
 		false,			// allowWalk

@@ -38,6 +38,7 @@ SRCS = \
 	src/bot/game_kind.cpp \
 	src/bot/monster_awareness.cpp \
 	src/bot/player_appearance.cpp \
+	src/bot/player_teams.cpp \
 	src/bot/tsugibot.cpp \
 	src/bot/tsugibot_door.cpp \
 	src/bot/tsugibot_init.cpp \
@@ -161,6 +162,9 @@ clean:
 # "longjump" gives everyone the long jump module and adds a deadly pit,
 # "elevator" adds a mezzanine only a button-operated lift reaches, "doors"
 # adds a room behind a door nothing opens (until the harness slides it open).
+# "teaminfo" has teams only the TeamInfo message tells, "ffainfo" and
+# "ffamodel" send a TeamInfo that groups players in a free for all, "coop"
+# puts a squad of bots against monsters.
 TEST_FLAGS = -m32 -std=gnu++14 -O1 -w -fpermissive -I$(METAMOD_DIR) \
 	-I$(HLSDK_DIR)/dlls -I$(HLSDK_DIR)/engine -I$(HLSDK_DIR)/common \
 	-I$(HLSDK_DIR)/public -I$(HLSDK_DIR)/pm_shared
@@ -175,4 +179,6 @@ test: $(LINUX_TARGET) $(OUTDIR)/fake_engine
 		./fake_engine ./$(NAME)_i386.so altfire && ./fake_engine ./$(NAME)_i386.so monsters && \
 		./fake_engine ./$(NAME)_i386.so amxx && ./fake_engine ./$(NAME)_i386.so dual && \
 		./fake_engine ./$(NAME)_i386.so longjump && ./fake_engine ./$(NAME)_i386.so elevator && \
-		./fake_engine ./$(NAME)_i386.so doors
+		./fake_engine ./$(NAME)_i386.so doors && ./fake_engine ./$(NAME)_i386.so teaminfo && \
+		./fake_engine ./$(NAME)_i386.so ffainfo && ./fake_engine ./$(NAME)_i386.so ffamodel && \
+		./fake_engine ./$(NAME)_i386.so coop

@@ -3,6 +3,7 @@
 #include "tsugibot_common.h"
 #include "bot/bot_util.h"
 #include "bot/bot_weapons.h"
+#include "bot/player_teams.h"
 
 BotWeaponDatabase TheBotWeapons;
 
@@ -327,12 +328,13 @@ enum TrackedMessage
 	MSG_TRACK_CURWEAPON,
 	MSG_TRACK_AMMOX,
 	MSG_TRACK_DEATHMSG,
+	MSG_TRACK_TEAMINFO,
 
 	NUM_TRACKED_MESSAGES
 };
 
-static const char *s_trackedNames[NUM_TRACKED_MESSAGES] = { "", "WeaponList", "CurWeapon", "AmmoX", "DeathMsg" };
-static int s_trackedIds[NUM_TRACKED_MESSAGES] = { -1, -1, -1, -1, -1 };
+static const char *s_trackedNames[NUM_TRACKED_MESSAGES] = { "", "WeaponList", "CurWeapon", "AmmoX", "DeathMsg", "TeamInfo" };
+static int s_trackedIds[NUM_TRACKED_MESSAGES] = { -1, -1, -1, -1, -1, -1 };
 
 static TrackedMessage s_curMessage = MSG_TRACK_NONE;
 static int s_curPlayerIndex = 0;
@@ -417,7 +419,7 @@ void BotMessages_WriteString(const char *value)
 	if (s_curMessage == MSG_TRACK_NONE)
 		return;
 
-	// WeaponList and DeathMsg carry a single string; remember the first one
+	// the tracked messages carry a single string at most; remember the first one
 	if (!s_strArg[0] && value)
 		Q_strlcpy(s_strArg, value, sizeof(s_strArg));
 
@@ -459,6 +461,12 @@ void BotMessages_End()
 		// byte killer, byte victim, (byte headshot in CS), string weapon
 		if (s_argCount >= 2)
 			TsugiBots_OnDeathMsg(s_intArgs[0], s_intArgs[1]);
+		break;
+
+	case MSG_TRACK_TEAMINFO:
+		// byte player, string team name
+		if (s_argCount >= 2)
+			PlayerTeams_OnTeamInfo(s_intArgs[0], s_strArg, s_curPlayerIndex == 0);
 		break;
 
 	default:

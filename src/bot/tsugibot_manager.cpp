@@ -8,6 +8,7 @@
 #include "bot/tsugibot_manager.h"
 #include "bot/monster_awareness.h"
 #include "bot/player_appearance.h"
+#include "bot/player_teams.h"
 
 CTsugiBotManager *g_pTsugiBotManager = nullptr;
 
@@ -142,6 +143,7 @@ void CTsugiBotManager::ServerDeactivate()
 	m_bServerActive = false;
 	m_generator.Abort();
 	Monsters_ServerDeactivate();
+	PlayerTeams_Reset();
 
 	// the bots are rebuilt from scratch on the next map (fake clients that
 	// survive the level change are picked up again in StartFrame)
@@ -182,6 +184,7 @@ void CTsugiBotManager::ClientDisconnect(edict_t *pPlayer)
 	memset(&m_track[index], 0, sizeof(m_track[index]));
 
 	TheBotWeapons.GetState(index)->Reset();
+	PlayerTeams_ClientDisconnect(index);
 }
 
 bool CTsugiBotManager::LoadNavigationMap()
