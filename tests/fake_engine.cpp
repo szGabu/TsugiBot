@@ -130,6 +130,16 @@ static float g_doorStallTime = 0.0f;			// bot time spent against the shut door
 static float g_roomTimeShut = 0.0f, g_roomTimeOpen = 0.0f;	// bot time spent in the room
 static std::string g_serverLog;
 
+// "scavenge" mode: one bot of a given profile (argv[3]) alone with items that
+// are part of the map: a battery round two corners, a health kit on a shelf
+// nobody can reach, ammo on a pedestal it must jump at, a long jump module
+// in a room with no way in, and a rifle it already owns, with mp_weaponstay
+// on for the first half of the match. Players fall and jump.
+static bool g_scavengeMode = false;
+static bool g_sawBattery = false;				// the battery has been in the bot's line of sight
+static int g_batteryUnseen = 0;					// times the bot set out for it before that
+static cvar_t g_cvWeaponStay = { "mp_weaponstay", "0", 0, 0.0f, nullptr };
+
 // Stand-in for CBaseEntity/CBaseMonster: the plugin finds Classify() and
 // IRelationship() through the vtable slots the fake gamedata gives it
 // (Itanium ABI, no virtual destructor: slot 0, 1, 2).
@@ -207,6 +217,20 @@ static void BuildWorld()
 		g_world.push_back({ Vector(-416, -716, 0), Vector(g_doorMins.x, -700, 256) });
 		g_world.push_back({ Vector(g_doorMaxs.x, -716, 0), Vector(-84, -700, 256) });
 		g_world.push_back({ Vector(g_doorMins.x, -716, g_doorMaxs.z), Vector(g_doorMaxs.x, -700, 256) });
+	}
+	if (g_scavengeMode)
+	{
+		// the battery's corner: a second wall behind the wall segment below
+		g_world.push_back({ Vector(600, -500, 0), Vector(900, -484, 256) });
+		// the shelf, too high to jump at
+		g_world.push_back({ Vector(-1024, -100, 96), Vector(-960, 0, 104) });
+		// the pedestal: a jump-crouch high
+		g_world.push_back({ Vector(200, 700, 0), Vector(224, 724, 50) });
+		// the closed room
+		g_world.push_back({ Vector(-400, -1000, 0), Vector(-100, -984, 256) });
+		g_world.push_back({ Vector(-400, -716, 0), Vector(-100, -700, 256) });
+		g_world.push_back({ Vector(-400, -1000, 0), Vector(-384, -700, 256) });
+		g_world.push_back({ Vector(-116, -1000, 0), Vector(-100, -700, 256) });
 	}
 	// a thin wall the gauss can shoot through
 	if (getenv("HARNESS_THINWALL"))
@@ -614,7 +638,12 @@ static void E_GetBonePosition(const edict_t *, int, float *, float *) {}
 static uint32 E_FunctionFromName(const char *) { return 0; }
 static const char *E_NameForFunction(uint32) { return ""; }
 static void E_ClientPrintf(edict_t *, PRINT_TYPE, const char *s) { if (g_verbose) printf("%s", s); }
-static void E_ServerPrint(const char *s) { printf("%s", s); if (g_doorsMode) g_serverLog += s; }
+static void E_ServerPrint(const char *s)
+{
+	printf("%s", s);
+	if (g_doorsMode || g_scavengeMode) g_serverLog += s;
+	if (g_scavengeMode && !g_sawBattery && strstr(s, "Scavenging item_battery")) g_batteryUnseen++;
+}
 static const char *E_Cmd_Args()
 {
 	ROUTE_RET(const char *, pfnCmd_Args);
@@ -1195,7 +1224,17 @@ static void UpdateItems(int i, edict_t *player, unsigned short buttons)
 			continue;
 		}
 
+		if (g_scavengeMode && !g_sawBattery && !strcmp(cls, "item_battery"))
+		{
+			TraceResult tr;
+			DoTrace(player->v.origin + player->v.view_ofs, e->v.origin + Vector(0, 0, 8), Vector(0, 0, 0), Vector(0, 0, 0), false, player, &tr);
+			g_sawBattery = tr.flFraction >= 1.0f;
+		}
+
 		if (std::fabs(e->v.origin.x - player->v.origin.x) > 32.0f || std::fabs(e->v.origin.y - player->v.origin.y) > 32.0f)
+			continue;
+
+		if (g_scavengeMode && (player->v.absmin.z > e->v.absmax.z || player->v.absmax.z < e->v.absmin.z))
 			continue;
 
 		bool taken = false;
@@ -1207,6 +1246,14 @@ static void UpdateItems(int i, edict_t *player, unsigned short buttons)
 			player->v.weapons |= (1 << WEAPON_MP5);
 			g_player[i].ammo = std::max(g_player[i].ammo, 150);
 			g_player[i].clip = 50;
+			SendAmmo(i);
+			taken = true;
+		}
+
+		else if (g_scavengeMode && !strcmp(cls, "weapon_9mmAR") && g_cvWeaponStay.value <= 0.0f && g_player[i].ammo < 250)
+		{
+			// a weapon the player owns: its ammo, unless weapons stay
+			g_player[i].ammo = std::min(250, g_player[i].ammo + 25);
 			SendAmmo(i);
 			taken = true;
 		}
@@ -1272,6 +1319,15 @@ static void SpawnPlayer(int i)
 		ps.ammo = 0;
 		SendCurWeapon(i);
 		SendAmmo(i);
+	}
+	if (g_scavengeMode)
+	{
+		// hurt, no armor, and a rifle with no ammo
+		e->v.health = 40;
+		e->v.armorvalue = 0;
+		e->v.weapons |= (1u << 31);
+		ps.clip = 0;
+		ps.ammo = 0;
 	}
 	ps.lastPos = spot;
 	ps.gaussInAttack = 0;
@@ -2119,7 +2175,7 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 		PlayerUse(e);
 	ps.useHeld = (buttons & IN_USE) != 0;
 
-	if (g_longJumpMode || g_elevatorMode)
+	if (g_longJumpMode || g_elevatorMode || g_scavengeMode)
 	{
 		LongJumpModeMove(i, e, forwardmove, sidemove, buttons, dt);
 		e->v.angles = Vector(e->v.v_angle.x / -3.0f, e->v.v_angle.y, 0);
@@ -2429,6 +2485,7 @@ int main(int argc, char **argv)
 	g_longJumpMode = argc > 2 && !strcmp(argv[2], "longjump");
 	g_elevatorMode = argc > 2 && !strcmp(argv[2], "elevator");
 	g_doorsMode = argc > 2 && !strcmp(argv[2], "doors");
+	g_scavengeMode = argc > 2 && !strcmp(argv[2], "scavenge");
 	if (g_doorsMode)
 		setenv("HARNESS_TIME", "180", 0);	// time to wander off, and to find the way in once it opens
 
@@ -2457,6 +2514,25 @@ int main(int argc, char **argv)
 		e->v.classname = E_AllocString("info_player_deathmatch");
 		E_SetOrigin(e, s);
 		g_spawns.push_back(s);
+	}
+
+	if (g_scavengeMode)
+	{
+		// players start on the west side; the mesh also grows from the closed room
+		g_spawns = { spawns[0], spawns[2] };
+		edict_t *e = E_CreateEntity();
+		e->v.classname = E_AllocString("info_player_start");
+		E_SetOrigin(e, Vector(-250, -850, 36));
+
+		SpawnItem("item_battery", Vector(700, -900, 0));
+		SpawnItem("item_healthkit", Vector(-990, -50, 104));
+		SpawnItem("ammo_9mmclip", Vector(212, 712, 50));
+		SpawnItem("item_longjump", Vector(-250, -850, 0));
+		SpawnItem("weapon_9mmAR", Vector(-500, 0, 0));
+
+		g_cvWeaponStay.value = 1.0f;
+		g_cvWeaponStay.string = (char *)"1";
+		E_CVarRegister(&g_cvWeaponStay);
 	}
 
 	if (g_elevatorMode)
@@ -2633,7 +2709,9 @@ int main(int argc, char **argv)
 	if (!strcmp(mode, "items"))
 	{
 		// one bot alone with items and chargers: it should collect them, battery first
+		// (from the corner where it sees the battery: it can't put first what it doesn't see)
 		g_itemsMode = true;
+		g_spawns = { Vector(800, 800, 36) };
 		SpawnItem("item_healthkit", Vector(-300, -500, 0));
 		SpawnItem("item_battery", Vector(400, 450, 0));
 		SpawnItem("ammo_9mmclip", Vector(300, -500, 0));
@@ -2667,6 +2745,13 @@ int main(int argc, char **argv)
 	}
 
 	// 2) bots: free for all
+	if (g_scavengeMode)
+	{
+		Console("tsugibot_debug 2");
+		Console("tsugibot_quota 0");
+		Console((std::string("tsugibot_add ") + (argc > 3 ? argv[3] : "Pike")).c_str());
+	}
+	else
 	{
 		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || g_monsterMode || g_elevatorMode) ? "1" : "4"));
 		Console(q);
@@ -2676,6 +2761,15 @@ int main(int argc, char **argv)
 	// the secret door opens halfway through the match
 	if (g_doorsMode)
 		g_doorOpenTime = g_time + (getenv("HARNESS_TIME") ? atof(getenv("HARNESS_TIME")) : 120.0f) * 0.5f;
+
+	// the rifle gives its ammo once mp_weaponstay is off
+	size_t stayOffLog = 0;
+	if (g_scavengeMode)
+	{
+		RunFrames(60.0f, 0.02f);
+		g_cvWeaponStay.value = 0.0f;
+		stayOffLog = g_serverLog.size();
+	}
 
 	int bots = 0;
 	for (int i = 1; i <= MAX_PLAYERS; i++) if (g_player[i].inUse) bots++;
@@ -2747,6 +2841,32 @@ int main(int argc, char **argv)
 		pass = batteryFirst && armedNext && picked("item_healthkit") && picked("func_recharge") && picked("func_healthcharger");
 		printf("[harness] battery first: %s, healthkit: %s, suit charger: %s, health charger: %s\n", batteryFirst ? "yes" : "no",
 			picked("item_healthkit") ? "yes" : "no", picked("func_recharge") ? "yes" : "no", picked("func_healthcharger") ? "yes" : "no");
+	}
+	if (g_scavengeMode)
+	{
+		auto went = [](const char *cls, size_t from, size_t to)
+		{
+			size_t at = g_serverLog.find(std::string("Scavenging ") + cls, from);
+			return at != std::string::npos && at < to;
+		};
+		const size_t end = std::string::npos;
+		int batteries = 0, clips = 0;
+		for (auto &s : g_pickLog) { batteries += s == "item_battery"; clips += s == "ammo_9mmclip"; }
+		bool paired = g_serverLog.find("Found 5 item(s) and wall charger(s) on 'harness_box': 1 out of reach.") != std::string::npos;
+		bool noWay = g_serverLog.find("No way to item_longjump") != std::string::npos;
+		printf("[harness] scavenge: paired right=%s, set out for the hidden battery before seeing it=%s (%d collected), clips off the pedestal=%d\n",
+			paired ? "yes" : "no", g_batteryUnseen ? "yes" : "no", batteries, clips);
+		printf("[harness] scavenge: went for the shelf=%s, for the closed room=%s (knew there is no way=%s), for its own rifle with weaponstay=%s, without=%s\n",
+			went("item_healthkit", 0, end) ? "yes" : "no", went("item_longjump", 0, end) ? "yes" : "no", noWay ? "yes" : "no",
+			went("weapon_9mmAR", 0, stayOffLog) ? "yes" : "no", went("weapon_9mmAR", stayOffLog, end) ? "yes" : "no");
+
+		// whatever the skill: nothing out of reach, and no rifle it can't take
+		pass = paired && totalMoved > 1000 && clips > 0 && !went("item_healthkit", 0, end) && !went("item_longjump", 0, end)
+			&& !went("weapon_9mmAR", 0, stayOffLog) && went("weapon_9mmAR", stayOffLog, end);
+
+		// only an expert knows of the battery before it has seen it
+		bool expert = argc <= 3 || !strcmp(argv[3], "Pike");
+		pass = pass && (g_batteryUnseen > 0) == expert && noWay == expert && (batteries > 0 || !expert);
 	}
 	if (g_gaussMode)
 	{

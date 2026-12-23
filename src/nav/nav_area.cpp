@@ -275,6 +275,7 @@ CNavArea::~CNavArea()
 	// drop any lift links to or from this area
 	NavLift_OnAreaDestroyed(this);
 	NavDoor_OnAreaDestroyed(this);
+	NavItem_OnAreaDestroyed(this);
 
 	// tell the other areas we are going away
 	NavAreaList::iterator iter;
@@ -926,9 +927,10 @@ void DestroyNavigationMap()
 {
 	CNavArea::m_isReset = true;
 
-	// lift links and blocked door links point at the areas about to go
+	// lift links, blocked door links and items point at the areas about to go
 	NavLift_OnAreaDestroyed(nullptr);
 	NavDoor_OnAreaDestroyed(nullptr);
+	NavItem_OnAreaDestroyed(nullptr);
 
 	// destroy all hiding spots
 	DestroyHidingSpots();

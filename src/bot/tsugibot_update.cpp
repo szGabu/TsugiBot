@@ -326,6 +326,9 @@ void CTsugiBot::Update()
 	if (cv_bot_show_nav.value > 0.0f && m_lastKnownArea)
 		m_lastKnownArea->DrawConnectedAreas();
 
+	// notice the items around us
+	m_scavengeState.UpdateMemory(this);
+
 	// Enemy acquisition and attack initiation
 	// take a snapshot and update our reaction time queue
 	UpdateReactionQueue();

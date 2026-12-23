@@ -1,5 +1,7 @@
 // tsugibot_scavenge.cpp - the Scavenge state: look for items lying around and
 // collect them (weapons, ammo, batteries, health), and top up at wall chargers.
+// Bots with little skill go by what they see, better ones remember where items
+// are, and experts know the whole map's.
 //
 // Scavenging is never worth a fight: any enemy that triggers an attack takes
 // the bot out of this state immediately (attacks are started from Update(),
@@ -10,13 +12,19 @@
 #include "bot/tsugibot.h"
 #include "bot/tsugibot_manager.h"
 
-const float scavengeRange = 1200.0f;		// how far we look for items (only ones we can see)
+#include <algorithm>
+
+const float scavengeRange = 1200.0f;		// how far we notice items in sight
 const float scavengeMinScore = 10.0f;		// below this (after distance falloff) an item isn't worth the trip
 const float scavengeIgnoreTime = 30.0f;		// how long a target we failed to collect is skipped
+const float scavengeNoPathTime = 10.0f;		// how long a target with no way to it from here is skipped
+const int scavengeMaxPaths = 4;				// ways to plan in one search, at most
+const float memorySkill = 0.3f;				// from this skill up, bots remember the items they've seen (NORMAL and HARD)...
+const float wholeMapSkill = 0.9f;			// ...and from this one, they know the whole map's (EXPERT)
 const float scavengeMaxDuration = 60.0f;	// give up scavenging after this long
 const int scavengeMaxCollected = 8;			// go back to fighting after collecting this many
 const int wellArmedPriority = 60;			// a usable weapon at least this good means we're armed (HL: the MP5 is 70, the 357 is 55)
-const float batteryPriority = 1000.0f;		// batteries always come before anything else in range
+const float batteryPriority = 1000.0f;		// extra worth of a battery to a perfectly skilled bot with no armor
 const float chargerUseRange = 40.0f;		// distance from the charger's bounds where we can use it (player use radius is 64)
 
 static const int MAX_HEALTH = 100;
@@ -28,7 +36,25 @@ static bool HasSuit(const CTsugiBot *me)
 	return (me->pev->weapons & (1u << WEAPON_SUIT_BIT)) != 0;
 }
 
-// Health is worth more the more we need it, but never as much as a battery
+// How much of our armor is gone: 0 = none, 1 = all
+static float ArmorNeed(const CTsugiBot *me)
+{
+	return Q_clamp((MAX_ARMOR - me->pev->armorvalue) / MAX_ARMOR, 0.0f, 1.0f);
+}
+
+// A better player goes to greater lengths for armor, but only when short of
+// it: the pull drops with the square of what is missing, so with no armor a
+// battery beats everything, and one that tops us up is no more than handy.
+static float BatteryValue(const CTsugiBot *me)
+{
+	float need = ArmorNeed(me);
+	if (need <= 0.0f)
+		return 0.0f;
+
+	return 20.0f + 80.0f * need + batteryPriority * me->GetProfile()->GetSkill() * need * need;
+}
+
+// Health is worth more the more we need it
 static float HealthValue(const CTsugiBot *me)
 {
 	if (me->pev->health >= MAX_HEALTH)
@@ -179,6 +205,12 @@ static float WeaponValue(const CTsugiBot *me, const char *classname)
 	// a weapon we already own only gives its ammo
 	if (BotWeaponDatabase::HasWeapon(me->edict(), info->id))
 	{
+		// with mp_weaponstay weapons never leave the floor, and the game hands
+		// nothing to who already has them. Grenades and the like are exempt
+		// (CHalfLifeMultiplay::CanHavePlayerItem).
+		if (CVAR_GET_FLOAT("mp_weaponstay") > 0.0f && !(info->flags & WEAPONFLAG_LIMITINWORLD))
+			return 0.0f;
+
 		float need = AmmoNeed(me, info);
 		return need > 0.0f ? 10.0f + 50.0f * need : 0.0f;
 	}
@@ -206,10 +238,8 @@ static bool IsItemAvailable(const edict_t *pEntity)
 }
 
 // How much we want this entity right now, ignoring distance. 0 = not at all.
-float ScavengeState::GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger)
+float ScavengeState::GetValue(CTsugiBot *me, edict_t *pEntity)
 {
-	*isCharger = false;
-
 	if (!pEntity || pEntity->free || (pEntity->v.flags & FL_KILLME))
 		return 0.0f;
 
@@ -220,16 +250,14 @@ float ScavengeState::GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger)
 	// wall chargers: hold "use" on them. An empty charger shows its "off" frame.
 	if (!Q_strcmp(classname, "func_recharge"))
 	{
-		*isCharger = true;
 		if (pEntity->v.frame != 0.0f || !HasSuit(me) || me->pev->armorvalue >= MAX_ARMOR)
 			return 0.0f;
 
-		return 90.0f;
+		return 20.0f + 70.0f * ArmorNeed(me);
 	}
 
 	if (!Q_strcmp(classname, "func_healthcharger"))
 	{
-		*isCharger = true;
 		if (pEntity->v.frame != 0.0f || !HasSuit(me))
 			return 0.0f;
 
@@ -239,9 +267,8 @@ float ScavengeState::GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger)
 	if (!IsItemAvailable(pEntity))
 		return 0.0f;
 
-	// batteries come first (see batteryPriority)
 	if (!Q_strcmp(classname, "item_battery"))
-		return (me->pev->armorvalue < MAX_ARMOR) ? 100.0f : 0.0f;
+		return BatteryValue(me);
 
 	if (!Q_strcmp(classname, "item_healthkit"))
 		return HealthValue(me);
@@ -279,7 +306,7 @@ bool ScavengeState::IsIgnored(const edict_t *pEntity) const
 	return false;
 }
 
-void ScavengeState::Ignore(const edict_t *pEntity)
+void ScavengeState::Ignore(const edict_t *pEntity, float duration)
 {
 	// replace the oldest entry
 	int slot = 0;
@@ -290,7 +317,7 @@ void ScavengeState::Ignore(const edict_t *pEntity)
 	}
 
 	m_ignored[slot].entity = pEntity;
-	m_ignored[slot].until = gpGlobals->time + scavengeIgnoreTime;
+	m_ignored[slot].until = gpGlobals->time + duration;
 }
 
 // Can we see this item (or charger) from where we stand?
@@ -309,52 +336,190 @@ static bool IsTargetVisible(const CTsugiBot *me, edict_t *pEntity)
 	return result.flFraction == 1.0f || result.pHit == pEntity;
 }
 
-// Is the item in a room behind a door that never opens?
-static bool IsSealedOff(edict_t *pEntity)
+ScavengeState::Knowledge ScavengeState::GetKnowledge(const CTsugiBot *me)
 {
-	Vector pos = UTIL_ComputeOrigin(pEntity);
-	CNavArea *area = TheNavAreaGrid.GetNearestNavArea(&pos);
-	return area && NavDoor_IsSealedOff(area);
+	float skill = me->GetProfile()->GetSkill();
+	if (skill >= wholeMapSkill)
+		return WHOLE_MAP;
+
+	return (skill >= memorySkill) ? BY_MEMORY : BY_SIGHT;
 }
 
-// Find the most worthwhile thing in sight to collect, or nullptr.
-// Out of sight items are never targeted: the bot doesn't know what it hasn't
-// seen (some are in places nobody can reach, like crossfire's secret room).
-// Hunting moves it around the map, and Hunt picks up what comes into view.
+bool ScavengeState::IsRemembered(int spot) const
+{
+	return m_rememberedGeneration == TheItems.GetGeneration() && spot >= 0 && spot < (int)m_remembered.size() && m_remembered[spot];
+}
+
+void ScavengeState::Remember(int spot)
+{
+	// another map, or another mesh: what we knew is gone
+	if (m_rememberedGeneration != TheItems.GetGeneration())
+	{
+		m_rememberedGeneration = TheItems.GetGeneration();
+		m_remembered.assign(TheItems.GetSpotCount(), false);
+	}
+
+	if (spot >= 0 && spot < (int)m_remembered.size())
+		m_remembered[spot] = true;
+}
+
+// Whatever we're doing, take note of the items in front of us. Only the
+// places of the map's own items are worth remembering: they come back.
+void ScavengeState::UpdateMemory(CTsugiBot *me)
+{
+	if (!TheGameKind().scavenge || !m_memoryTimer.IsElapsed())
+		return;
+
+	m_memoryTimer.Start(0.5f);
+
+	if (GetKnowledge(me) != BY_MEMORY)
+		return;
+
+	for (edict_t *pEntity : TheItems.GetItems())
+	{
+		if (pEntity->free || (!CItemManager::IsCharger(pEntity) && !IsItemAvailable(pEntity)))
+			continue;
+
+		Vector pos = UTIL_ComputeOrigin(pEntity);
+		if ((pos - me->pev->origin).IsLengthGreaterThan(scavengeRange) || !me->InViewCone(&pos))
+			continue;
+
+		int spot = TheItems.GetSpot(pEntity);
+		if (spot >= 0 && !IsRemembered(spot) && IsTargetVisible(me, pEntity))
+			Remember(spot);
+	}
+}
+
+// Plan the way to an item. Returns the distance, or -1 if there is no complete
+// way there from where we are.
+static float ComputeTravelDistance(CTsugiBot *me, const ItemAccess *access, bool *usesLift)
+{
+	*usesLift = false;
+
+	CNavArea *startArea = me->GetLastKnownArea();
+	if (!startArea)
+		return -1.0f;
+
+	PathCost cost(me, FASTEST_ROUTE);
+	if (!NavAreaBuildPath(startArea, access->area, &access->pos, cost))
+		return -1.0f;
+
+	// from the item back to us, through the centers of the areas in between
+	float distance = 0.0f;
+	Vector pos = access->pos;
+	for (CNavArea *area = access->area; area != startArea && area->GetParent(); area = area->GetParent())
+	{
+		if (area->GetParentHow() == GO_LIFT)
+			*usesLift = true;
+
+		if (area != access->area)
+		{
+			distance += (*area->GetCenter() - pos).Length();
+			pos = *area->GetCenter();
+		}
+	}
+
+	return distance + (me->pev->origin - pos).Length();
+}
+
+// Find the most worthwhile thing to collect, or nullptr. How far we look
+// depends on our skill (see Knowledge), but we never go for what is out of
+// reach, or has no way to it from here.
 edict_t *ScavengeState::FindTarget(CTsugiBot *me, float minScore)
 {
-	edict_t *best = nullptr;
-	float bestScore = minScore;
+	// going into the state searches again right after the search that got us there
+	if (m_foundTime == gpGlobals->time && m_found.IsValid())
+		return m_found;
 
-	edict_t *pEntity = nullptr;
-	while (!FNullEnt(pEntity = FIND_ENTITY_IN_SPHERE(pEntity, me->pev->origin, scavengeRange)))
+	m_found = nullptr;
+
+	struct Candidate
+	{
+		edict_t *entity;
+		const ItemAccess *access;
+		int spot;
+		float value;
+		float score;		// if there was a straight way to it: the most it can be worth
+	};
+	std::vector<Candidate> candidates;
+
+	const Knowledge knowledge = GetKnowledge(me);
+	const float falloffRange = 600.0f;
+
+	for (edict_t *pEntity : TheItems.GetItems())
 	{
 		if (IsIgnored(pEntity))
 			continue;
 
-		bool isCharger;
-		float value = GetValue(me, pEntity, &isCharger);
-		if (value <= 0.0f)
+		Candidate candidate;
+		candidate.entity = pEntity;
+		candidate.value = GetValue(me, pEntity);
+		if (candidate.value <= 0.0f)
 			continue;
 
 		// closer is better
 		float range = (UTIL_ComputeOrigin(pEntity) - me->pev->origin).Length();
-		float score = value / (1.0f + range / 600.0f);
+		candidate.score = candidate.value / (1.0f + range / falloffRange);
+		if (candidate.score <= minScore)
+			continue;
 
-		if (!Q_strcmp(STRING(pEntity->v.classname), "item_battery"))
-			score += batteryPriority;
+		candidate.spot = TheItems.GetSpot(pEntity);
+		bool isKnown = candidate.spot >= 0 && (knowledge == WHOLE_MAP || (knowledge == BY_MEMORY && IsRemembered(candidate.spot)));
+		if (!isKnown && (range > scavengeRange || !IsTargetVisible(me, pEntity)))
+			continue;
 
-		// the visibility trace is the expensive part: only for a would-be best.
-		// An item seen through a window in a room behind a door that never
-		// opens is out of reach.
-		if (score > bestScore && !IsSealedOff(pEntity) && IsTargetVisible(me, pEntity))
+		candidate.access = TheItems.GetAccess(pEntity);
+		if (!candidate.access)
+			continue;
+
+		candidates.push_back(candidate);
+	}
+
+	std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) { return a.score > b.score; });
+
+	const Candidate *best = nullptr;
+	float bestScore = minScore;
+	int paths = 0;
+
+	for (const Candidate &candidate : candidates)
+	{
+		// the real way is never shorter than the straight one: nothing from here on can win
+		if (candidate.score <= bestScore || paths++ >= scavengeMaxPaths)
+			break;
+
+		bool usesLift;
+		float distance = ComputeTravelDistance(me, candidate.access, &usesLift);
+		if (distance < 0.0f)
 		{
+			me->PrintIfWatched("No way to %s from here\n", STRING(candidate.entity->v.classname));
+			Ignore(candidate.entity, scavengeNoPathTime);
+			continue;
+		}
+
+		// waiting for a lift costs as much as a long walk (see PathCost)
+		const float liftPenalty = 400.0f;
+		if (usesLift)
+			distance += liftPenalty;
+
+		float score = candidate.value / (1.0f + distance / falloffRange);
+		if (score > bestScore)
+		{
+			const float liftTime = 20.0f;
+			best = &candidate;
 			bestScore = score;
-			best = pEntity;
+			m_travelTime = distance / 150.0f + (usesLift ? liftTime : 0.0f);
 		}
 	}
 
-	return best;
+	if (!best)
+		return nullptr;
+
+	if (knowledge == BY_MEMORY)
+		Remember(best->spot);
+
+	m_found = best->entity;
+	m_foundTime = gpGlobals->time;
+	return best->entity;
 }
 
 // Distance from our origin to the entity's bounding box (what the engine's use search measures)
@@ -373,33 +538,26 @@ bool ScavengeState::SelectTarget(CTsugiBot *me)
 	m_target = nullptr;
 
 	edict_t *pTarget = FindTarget(me, scavengeMinScore);
+	m_found = nullptr;
 	if (!pTarget)
 		return false;
 
-	bool isCharger;
-	GetValue(me, pTarget, &isCharger);
+	const ItemAccess *access = TheItems.GetAccess(pTarget);
+	if (!access)
+		return false;
 
 	m_target = pTarget;
-	m_isCharger = isCharger;
+	m_isCharger = CItemManager::IsCharger(pTarget);
 	m_targetPos = UTIL_ComputeOrigin(pTarget);
+	m_goalPos = access->pos;
 	m_isCharging = false;
-
-	// a charger sits in a wall: walk to the closest point of the nav mesh
-	CNavArea *goalArea = TheNavAreaGrid.GetNearestNavArea(&m_targetPos);
-	m_goalPos = m_targetPos;
-	if (goalArea && m_isCharger)
-		goalArea->GetClosestPointOnArea(&m_targetPos, &m_goalPos);
-
-	float range = (m_targetPos - me->pev->origin).Length();
-	m_targetTimer.Start(5.0f + range / 150.0f);
+	m_targetTimer.Start(5.0f + m_travelTime);
 
 	me->PrintIfWatched("Scavenging %s\n", STRING(pTarget->v.classname));
 
-	if (!goalArea || !me->ComputePath(goalArea, &m_goalPos, FASTEST_ROUTE))
-	{
-		// let the update decide if it's close enough to walk straight to it
+	// if we may not plan a path yet, the update does it as soon as we can
+	if (!me->ComputePath(access->area, &m_goalPos, FASTEST_ROUTE))
 		me->DestroyPath();
-	}
 
 	return true;
 }
@@ -407,7 +565,7 @@ bool ScavengeState::SelectTarget(CTsugiBot *me)
 void ScavengeState::GiveUpTarget(CTsugiBot *me)
 {
 	me->PrintIfWatched("Can't collect %s, skipping it\n", m_target.IsValid() ? STRING(m_target->v.classname) : "item");
-	Ignore(m_target);
+	Ignore(m_target, scavengeIgnoreTime);
 	m_target = nullptr;
 }
 
@@ -443,8 +601,7 @@ void ScavengeState::OnUpdate(CTsugiBot *me)
 	}
 
 	// our target was taken (by us or someone else), or we don't need it any more
-	bool isCharger;
-	if (!m_target.IsValid() || GetValue(me, m_target, &isCharger) <= 0.0f)
+	if (!m_target.IsValid() || GetValue(me, m_target) <= 0.0f)
 	{
 		if (m_target.IsValid())
 			m_collected++;
@@ -490,13 +647,28 @@ void ScavengeState::OnUpdate(CTsugiBot *me)
 			}
 			return;
 		}
+
+		// the mesh ends a little short of the wall: take the last steps without it
+		const float atGoalRange = 32.0f;
+		if ((m_goalPos - me->pev->origin).Make2D().IsLengthLessThan(atGoalRange))
+		{
+			me->DestroyPath();
+			me->MoveTowardsPosition(&m_targetPos);
+			return;
+		}
 	}
 	else
 	{
 		// right on top of it: step onto it to pick it up
 		Vector to = m_targetPos - me->pev->origin;
 		const float touchRange = 64.0f;
-		if (to.Make2D().IsLengthLessThan(touchRange) && Q_abs(m_targetPos.z - me->GetFeetZ()) < HalfHumanHeight)
+		const ItemAccess *access = TheItems.GetAccess(m_target);
+		float height = m_targetPos.z - me->GetFeetZ();
+
+		// one up on a crate or a ledge: from the right place, jump for it
+		bool isWithinJump = access && access->area == me->GetLastKnownArea() && height > 0.0f && height <= JumpCrouchHeight;
+
+		if (to.Make2D().IsLengthLessThan(touchRange) && (Q_abs(height) < HalfHumanHeight || isWithinJump))
 		{
 			me->DestroyPath();
 			me->MoveTowardsPosition(&m_targetPos);
@@ -511,8 +683,9 @@ void ScavengeState::OnUpdate(CTsugiBot *me)
 		if (!me->IsRepathAllowed())
 			return;
 
-		CNavArea *goalArea = TheNavAreaGrid.GetNearestNavArea(&m_goalPos);
-		if (!goalArea || !me->ComputePath(goalArea, &m_goalPos, FASTEST_ROUTE))
+		// all the way there, or not at all: a path may also end near its goal
+		const ItemAccess *access = TheItems.GetAccess(m_target);
+		if (!access || !me->ComputePath(access->area, &m_goalPos, FASTEST_ROUTE) || me->GetPathEndArea() != access->area)
 		{
 			GiveUpTarget(me);
 			return;

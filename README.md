@@ -12,6 +12,9 @@ TsugiBots **do not need waypoints**. They navigate with a `.nav` navigation mesh
 - Bots that carry the long jump module use it all the time: down long straight stretches of their path, and from side to side towards their target in a fight. Every jump is checked first so it never ends in a wall, a pit, lava or a fall that hurts.
 - Bots use lifts. Vertical `func_door` and `func_plat` elevators are found when the map loads and their two floors are linked in the navigation mesh, so bots plan routes through them. A bot calls the lift with its button when it's on the other floor, waits beside the shaft instead of walking into it, presses the button once aboard (from the lift itself when it can reach it), rides, and steps off at the top. Buttons are found through `trigger_relay` and `multi_manager` too. A bot that can't get a lift to move within 30 seconds leaves it alone for a minute.
 - Bots know which doors never open. A `func_door` or `func_door_rotating` with a name that no entity of the map fires or refers to, that can't be touched, used or shot open and doesn't start open, is sealed: the navigation links through it are blocked in memory (the `.nav` file is never changed), and the rooms only reachable through it are left out of hunting, hiding and item collecting. A door the plugin can't be sure about counts as openable. Sealed doors are checked every few seconds, and one that moves after all (a plugin opened it, say) is a way through again for the rest of the map.
+- Bots collect items by skill. Below `Skill` 30 (`EASY`) a bot only goes for items it can see, from 30 up it also remembers where it has seen the map's items, and from 90 up (`EXPERT`) it knows every item of the map. The pull of a battery grows with the bot's skill and with the armor it is missing.
+- Bots only go for items they can get to. When the map loads, each item and wall charger is paired with the navigation area it can be picked up from: close enough to touch, and at most a jump-crouch up. Items without one are left alone, and so are items with no complete path from where the bot stands. The pairing is kept in memory, so existing `.nav` files keep working. `tsugibot_debug 1` lists the items out of reach.
+- With `mp_weaponstay 1`, bots don't go for weapons they already carry, since the game wouldn't give them any ammo.
 - Bots recognize and fight monsters (`FL_MONSTER` entities), with optional help from AMX Mod X.
 - Per-mod tuning: arena style for Half-Life Deathmatch and similar, and tactical style for slower paced games.
 - Bot personalities come from a `BotProfile.db` file, in the same format as the Counter-Strike: Condition Zero one.
@@ -169,7 +172,7 @@ Comments start with `//`. Templates are combined with `+` and applied in order, 
 
 | Attribute | Description |
 | --- | --- |
-| `Skill` | `0`-`100`. Aim, reaction to noises and peripheral vision. |
+| `Skill` | `0`-`100`. Aim, reaction to noises, peripheral vision and knowledge of the map's items. |
 | `Aggression` | `0`-`100`. How eagerly the bot fights and how far it chases. |
 | `Teamwork` | `0`-`100`. How often it follows human teammates. |
 | `ReactionTime` | Seconds before the bot "sees" a new enemy. |
