@@ -210,7 +210,11 @@ bool CBot::Jump(bool mustJump)
 // Zero any MoveForward(), Jump(), etc
 void CBot::ClearMovement()
 {
+	// a +use this tick is not movement: a bot standing still to reload would
+	// think it pressed a button when it didn't
+	unsigned short use = m_buttonFlags & IN_USE;
 	ResetCommand();
+	m_buttonFlags |= use;
 }
 
 // Returns true if we are in the midst of a jump

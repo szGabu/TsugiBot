@@ -160,7 +160,8 @@ clean:
 # Mod X does (with a fake gamedata), "dual" loads two copies at once,
 # "longjump" gives everyone the long jump module and adds a deadly pit,
 # "elevator" adds a mezzanine only a button-operated lift reaches, "doors"
-# adds a room behind a door nothing opens (until the harness slides it open).
+# adds a room behind a door nothing opens (until the harness slides it open),
+# "usedoors" adds rooms behind a use-only door and doors opened by buttons.
 TEST_FLAGS = -m32 -std=gnu++14 -O1 -w -fpermissive -I$(METAMOD_DIR) \
 	-I$(HLSDK_DIR)/dlls -I$(HLSDK_DIR)/engine -I$(HLSDK_DIR)/common \
 	-I$(HLSDK_DIR)/public -I$(HLSDK_DIR)/pm_shared
@@ -175,4 +176,4 @@ test: $(LINUX_TARGET) $(OUTDIR)/fake_engine
 		./fake_engine ./$(NAME)_i386.so altfire && ./fake_engine ./$(NAME)_i386.so monsters && \
 		./fake_engine ./$(NAME)_i386.so amxx && ./fake_engine ./$(NAME)_i386.so dual && \
 		./fake_engine ./$(NAME)_i386.so longjump && ./fake_engine ./$(NAME)_i386.so elevator && \
-		./fake_engine ./$(NAME)_i386.so doors
+		./fake_engine ./$(NAME)_i386.so doors && ./fake_engine ./$(NAME)_i386.so usedoors

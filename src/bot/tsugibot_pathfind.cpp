@@ -1332,6 +1332,10 @@ CTsugiBot::PathResult CTsugiBot::UpdatePathMovement(bool allowSpeedChange)
 	if (m_pathLength == 0)
 		return PATH_FAILURE;
 
+	// and doors we have to open
+	if (UpdateDoorMovement())
+		return (m_pathLength == 0) ? PATH_FAILURE : PROGRESSING;
+
 	// we are not supposed to be on a ladder - if we are, jump off
 	if (IsOnLadder())
 		Jump(MUST_JUMP);

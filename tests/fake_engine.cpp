@@ -130,6 +130,28 @@ static float g_doorStallTime = 0.0f;			// bot time spent against the shut door
 static float g_roomTimeShut = 0.0f, g_roomTimeOpen = 0.0f;	// bot time spent in the room
 static std::string g_serverLog;
 
+// "usedoors" mode: three rooms, each behind a shut door bots must open.
+// "use": a use-only door. "seen": its button is on the pillar, in sight of
+// the door. "far": its button is across the map, out of sight, so bots must
+// leave it alone. Doors slide open, wait and shut again like CBaseDoor.
+static bool g_useDoorsMode = false;
+struct OpenDoor
+{
+	const char *name;
+	Vector roomMins, roomMaxs, mins, maxs;	// the room, and its door
+	edict_t *e, *button;
+	int state;					// 0 shut, 1 opening, 2 open, 3 closing
+	float shutTime;
+	int opened;
+	float roomTime, stallTime;
+};
+static OpenDoor g_openDoors[3] = {
+	{ "use", Vector(-400, -1024, 0), Vector(-100, -716, 256), Vector(-290, -714, 0), Vector(-210, -702, 128) },
+	{ "seen", Vector(-400, 716, 0), Vector(-100, 1024, 256), Vector(-290, 702, 0), Vector(-210, 714, 128) },
+	{ "far", Vector(100, -1024, 0), Vector(400, -716, 256), Vector(210, -714, 0), Vector(290, -702, 128) },
+};
+static int g_doorDenied = 0;	// +use on nothing usable
+
 // Stand-in for CBaseEntity/CBaseMonster: the plugin finds Classify() and
 // IRelationship() through the vtable slots the fake gamedata gives it
 // (Itanium ABI, no virtual destructor: slot 0, 1, 2).
@@ -207,6 +229,19 @@ static void BuildWorld()
 		g_world.push_back({ Vector(-416, -716, 0), Vector(g_doorMins.x, -700, 256) });
 		g_world.push_back({ Vector(g_doorMaxs.x, -716, 0), Vector(-84, -700, 256) });
 		g_world.push_back({ Vector(g_doorMins.x, -716, g_doorMaxs.z), Vector(g_doorMaxs.x, -700, 256) });
+	}
+	if (g_useDoorsMode)
+	{
+		for (const OpenDoor &d : g_openDoors)
+		{
+			float lo = d.mins.y - 2.0f, hi = d.maxs.y + 2.0f;		// the front wall
+			float sideLo = fminf(d.roomMins.y, lo), sideHi = fmaxf(d.roomMaxs.y, hi);
+			g_world.push_back({ Vector(d.roomMins.x - 16, sideLo, 0), Vector(d.roomMins.x, sideHi, 256) });
+			g_world.push_back({ Vector(d.roomMaxs.x, sideLo, 0), Vector(d.roomMaxs.x + 16, sideHi, 256) });
+			g_world.push_back({ Vector(d.roomMins.x - 16, lo, 0), Vector(d.mins.x, hi, 256) });
+			g_world.push_back({ Vector(d.maxs.x, lo, 0), Vector(d.roomMaxs.x + 16, hi, 256) });
+			g_world.push_back({ Vector(d.mins.x, lo, d.maxs.z), Vector(d.maxs.x, hi, 256) });
+		}
 	}
 	// a thin wall the gauss can shoot through
 	if (getenv("HARNESS_THINWALL"))
@@ -614,7 +649,7 @@ static void E_GetBonePosition(const edict_t *, int, float *, float *) {}
 static uint32 E_FunctionFromName(const char *) { return 0; }
 static const char *E_NameForFunction(uint32) { return ""; }
 static void E_ClientPrintf(edict_t *, PRINT_TYPE, const char *s) { if (g_verbose) printf("%s", s); }
-static void E_ServerPrint(const char *s) { printf("%s", s); if (g_doorsMode) g_serverLog += s; }
+static void E_ServerPrint(const char *s) { printf("%s", s); if (g_doorsMode || g_useDoorsMode) g_serverLog += s; }
 static const char *E_Cmd_Args()
 {
 	ROUTE_RET(const char *, pfnCmd_Args);
@@ -2091,6 +2126,101 @@ static void PlayerUse(edict_t *p)
 	}
 }
 
+// "usedoors" mode: CBasePlayer::PlayerUse for doors and buttons. The engine's
+// sphere search measures to the entity's box.
+static void PlayerUseDoors(edict_t *p)
+{
+	E_MakeVectors(p->v.v_angle);
+	OpenDoor *best = nullptr;
+	bool bestIsButton = false;
+	float bestDot = 0.7f;
+	for (OpenDoor &d : g_openDoors)
+	{
+		for (edict_t *e : { d.e, d.button })
+		{
+			if (!e || (e == d.e && !(e->v.spawnflags & 256)))
+				continue;
+
+			Vector delta, los;
+			Vector center = (e->v.absmin + e->v.absmax) * 0.5f, half = e->v.size * 0.5f;
+			for (int k = 0; k < 3; k++)
+			{
+				delta[k] = p->v.origin[k] - fmaxf(e->v.absmin[k], fminf(p->v.origin[k], e->v.absmax[k]));
+				los[k] = center[k] - (p->v.origin[k] + p->v.view_ofs[k]);
+				if (los[k] > half[k]) los[k] -= half[k];
+				else if (los[k] < -half[k]) los[k] += half[k];
+				else los[k] = 0.0f;
+			}
+			float dot = DotProduct(los.Normalize(), g_globals.v_forward);
+			if (delta.Length() > 64.0f || dot <= bestDot)
+				continue;
+
+			bestDot = dot;
+			best = &d;
+			bestIsButton = e == d.button;
+		}
+	}
+
+	if (!best)
+	{
+		g_doorDenied++;
+		return;
+	}
+
+	if (best->state != 0)
+		return;
+
+	best->state = 1;
+	best->opened++;
+	printf("[harness] t=%.1f %s opened door '%s' with %s\n", g_time, STRING(p->v.netname), best->name, bestIsButton ? "its button" : "+use");
+}
+
+static void UpdateUseDoors(float dt)
+{
+	for (OpenDoor &d : g_openDoors)
+	{
+		if (!d.e)
+			continue;
+
+		if (d.state == 2 && g_time >= d.shutTime)
+			d.state = 3;
+
+		float x = d.e->v.origin.x, open = -(d.maxs.x - d.mins.x - 4.0f);
+		float next = x;
+		if (d.state == 1) next = fmaxf(open, x - 100.0f * dt);
+		if (d.state == 3) next = fminf(0.0f, x + 100.0f * dt);
+
+		for (int i = 1; i <= MAX_PLAYERS; i++)
+		{
+			edict_t *p = &g_edicts[i];
+			if (!g_player[i].inUse || p->v.deadflag != DEAD_NO)
+				continue;
+
+			Vector pos = p->v.origin, pmins, pmaxs;
+			PlayerBox(p, pmins, pmaxs);
+
+			// CBaseDoor::Blocked: open again
+			if (d.state == 3 && pmins.x < d.maxs.x + next && pmaxs.x > d.mins.x + next && pmins.y < d.maxs.y && pmaxs.y > d.mins.y)
+			{
+				d.state = 1;
+				next = x;
+			}
+
+			if (pos.x > d.roomMins.x && pos.x < d.roomMaxs.x && pos.y > d.roomMins.y && pos.y < d.roomMaxs.y)
+				d.roomTime += dt;
+			else if (d.state == 0 && pmins.x < d.maxs.x && pmaxs.x > d.mins.x && pmins.y < d.maxs.y + 4.0f && pmaxs.y > d.mins.y - 4.0f)
+				d.stallTime += dt;
+		}
+
+		d.e->v.origin.x = next;
+		d.e->v.absmin.x += next - x;
+		d.e->v.absmax.x += next - x;
+		if (d.state == 1 && next == open) { d.state = 2; d.shutTime = g_time + 4.0f; }
+		if (d.state == 3 && next == 0.0f) d.state = 0;
+		d.e->v.velocity = Vector(d.state == 1 ? -100.0f : d.state == 3 ? 100.0f : 0.0f, 0, 0);
+	}
+}
+
 static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmove, float sidemove, float upmove, unsigned short buttons, byte impulse, byte msec)
 {
 	int i = E_IndexOfEdict(e);
@@ -2117,6 +2247,8 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 
 	if (g_elevatorMode && (buttons & IN_USE) && !ps.useHeld)
 		PlayerUse(e);
+	if (g_useDoorsMode && (buttons & IN_USE) && !ps.useHeld)
+		PlayerUseDoors(e);
 	ps.useHeld = (buttons & IN_USE) != 0;
 
 	if (g_longJumpMode || g_elevatorMode)
@@ -2262,6 +2394,7 @@ static void RunFrames(float seconds, float frameTime, std::function<void()> perS
 		if (g_monsterMode) UpdateMonsters();
 		if (g_elevatorMode) UpdateLift(frameTime);
 		if (g_doorsMode) UpdateDoors(frameTime);
+		if (g_useDoorsMode) UpdateUseDoors(frameTime);
 		if (g_plugDll.pfnStartFrame) { g_metaGlobals.mres = MRES_IGNORED; g_plugDll.pfnStartFrame(); }
 		E_ServerExecute();
 
@@ -2429,7 +2562,8 @@ int main(int argc, char **argv)
 	g_longJumpMode = argc > 2 && !strcmp(argv[2], "longjump");
 	g_elevatorMode = argc > 2 && !strcmp(argv[2], "elevator");
 	g_doorsMode = argc > 2 && !strcmp(argv[2], "doors");
-	if (g_doorsMode)
+	g_useDoorsMode = argc > 2 && !strcmp(argv[2], "usedoors");
+	if (g_doorsMode || g_useDoorsMode)
 		setenv("HARNESS_TIME", "180", 0);	// time to wander off, and to find the way in once it opens
 
 	BuildWorld();
@@ -2585,6 +2719,28 @@ int main(int argc, char **argv)
 		keyValue(mm, "multi_manager", "door_mm", "0.5");
 		keyValue(mm, "multi_manager", "door_mm#1", "2");
 	}
+	if (g_useDoorsMode)
+	{
+		auto keyValue = [](edict_t *e, const char *key, const char *value)
+		{
+			KeyValueData kvd = { (char *)STRING(e->v.classname), (char *)key, (char *)value, 0 };
+			if (g_plugDll.pfnKeyValue) g_plugDll.pfnKeyValue(e, &kvd);
+		};
+		for (OpenDoor &d : g_openDoors)
+		{
+			bool useOnly = !strcmp(d.name, "use");
+			d.e = SpawnBrush("func_door", d.mins, d.maxs, useOnly ? nullptr : d.name, nullptr);
+			d.e->v.movedir = Vector(-1, 0, 0);
+			if (useOnly) { d.e->v.spawnflags = 256; continue; }
+
+			keyValue(d.e, "targetname", d.name);
+			// on the pillar's north side, or behind the wall in the north west
+			d.button = !strcmp(d.name, "seen")
+				? SpawnBrush("func_button", Vector(-110, 128, 40), Vector(-90, 132, 64), nullptr, d.name)
+				: SpawnBrush("func_button", Vector(-604, 840, 40), Vector(-600, 860, 64), nullptr, d.name);
+			keyValue(d.button, "target", d.name);
+		}
+	}
 	if (g_plugDllPost.pfnServerActivate) g_plugDllPost.pfnServerActivate(g_edicts, g_numEdicts, MAX_PLAYERS);
 
 	if (!strcmp(mode, "team"))
@@ -2668,7 +2824,7 @@ int main(int argc, char **argv)
 
 	// 2) bots: free for all
 	{
-		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || g_monsterMode || g_elevatorMode) ? "1" : "4"));
+		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || g_monsterMode || g_elevatorMode || g_useDoorsMode) ? "1" : "4"));
 		Console(q);
 	}
 	RunFrames(3.0f, 0.02f);
@@ -2819,6 +2975,18 @@ int main(int argc, char **argv)
 
 		// bots leave the shut door alone, and go in once it opens
 		pass = pass && sorted && cutOff && unblocked && g_doorStallTime < 1.0f && g_roomTimeShut == 0.0f && g_roomTimeOpen > 0.0f;
+	}
+	if (g_useDoorsMode)
+	{
+		bool sorted = g_serverLog.find("Found 3 door(s) on 'harness_box': 0 sealed (0 nav link(s) blocked, 0 area(s) cut off), 2 button-opened, 1 use-only, 0 other.") != std::string::npos;
+		printf("[harness] doors: sorted right=%s, +use on nothing=%d\n", sorted ? "yes" : "no", g_doorDenied);
+		for (const OpenDoor &d : g_openDoors)
+			printf("[harness] door '%s': opened %d time(s), bot time in its room=%.1fs, against it while shut=%.1fs\n", d.name, d.opened, d.roomTime, d.stallTime);
+
+		// bots open the first two and go in, and don't look for the far button
+		const OpenDoor &use = g_openDoors[0], &seen = g_openDoors[1], &farAway = g_openDoors[2];
+		pass = totalMoved > 1000 && sorted && use.opened > 0 && use.roomTime > 0.0f && seen.opened > 0 && seen.roomTime > 0.0f;
+		pass = pass && farAway.opened == 0 && farAway.roomTime == 0.0f && farAway.stallTime < 2.0f;
 	}
 	if (g_longJumpMode)
 	{
