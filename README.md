@@ -68,7 +68,7 @@ On a map with no `.nav` file the first bot request starts navigation mesh genera
 | `tsugibot_kick [name\|all]` | Kick one bot by name, or all of them (also with no argument). Lowers `tsugibot_quota` so they aren't added back. |
 | `tsugibot_kill [name\|all]` | Kill one bot by name, or all of them (also with no argument). |
 | `tsugibot_nav_generate` | Build the navigation mesh for the current map. |
-| `tsugibot_nav_analyze` | Analyze the navigation mesh (compute hiding, sniper and approach spots). |
+| `tsugibot_nav_analyze` | Analyze the navigation mesh (compute hiding, sniper and approach spots) and save the result. Run it once on maps whose `.nav` file was made before 0.5.0 to update their sniper spot ratings. |
 | `tsugibot_nav_save` / `tsugibot_nav_load` | Save or load the navigation mesh. |
 | `tsugibot_memory_usage` | Print memory used by the navigation data. |
 

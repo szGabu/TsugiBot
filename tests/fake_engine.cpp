@@ -128,6 +128,9 @@ static const Vector g_roomMins(-400, -1024, 0), g_roomMaxs(-100, -716, 256);
 static const Vector g_doorMins(-290, -714, 0), g_doorMaxs(-210, -702, 128);
 static float g_doorStallTime = 0.0f;			// bot time spent against the shut door
 static float g_roomTimeShut = 0.0f, g_roomTimeOpen = 0.0f;	// bot time spent in the room
+
+// "sniper" mode: only generates the nav mesh, and checks its sniper spot ratings
+static bool g_sniperMode = false;
 static std::string g_serverLog;
 
 // Stand-in for CBaseEntity/CBaseMonster: the plugin finds Classify() and
@@ -211,6 +214,13 @@ static void BuildWorld()
 	// a thin wall the gauss can shoot through
 	if (getenv("HARNESS_THINWALL"))
 		g_world.push_back({ Vector(-500, -700, 0), Vector(-484, 0, 256) });
+	// a closed room of 1324x650 around one spawn point: too short to see 1500
+	// units, so its corners only rate as ideal sniper spots by what they cover
+	if (g_sniperMode)
+	{
+		g_world.push_back({ Vector(-316, 358, 0), Vector(-300, 1024, 256) });
+		g_world.push_back({ Vector(-316, 358, 0), Vector(1024, 374, 256) });
+	}
 	// wall segments
 	g_world.push_back({ Vector(-600, 300, 0), Vector(-560, 1024, 256) });
 	if (!g_elevatorMode)	// it would cut the mezzanine in two
@@ -2417,6 +2427,98 @@ static int RunDualLoadTest(const char *plugin)
 	return pass ? 0 : 3;
 }
 
+// "sniper" mode: read the hiding spots back from the .nav file and rate them
+// again, by brute force over every walkable point 25 units apart. Ideal means
+// seeing 1500 units away, or a patch of 200x200 or more from 1000 units on.
+static bool CheckSniperSpots(const char *filename)
+{
+	FILE *fp = fopen(filename, "rb");
+	if (!fp) return false;
+
+	bool readOk = true;
+	auto read = [&](void *out, size_t size) { if (fread(out, 1, size, fp) != size) { memset(out, 0, size); readOk = false; } };
+	auto u8 = [&]() { unsigned char v; read(&v, 1); return v; };
+	auto u16 = [&]() { unsigned short v; read(&v, 2); return v; };
+	auto u32 = [&]() { unsigned int v; read(&v, 4); return v; };
+
+	struct Area { float lo[3], hi[3], neZ, swZ; };
+	struct Spot { float pos[3]; unsigned char flags; };
+	std::vector<Area> areas;
+	std::vector<Spot> spots;
+
+	u32(); u32(); u32();	// magic, version, bsp size
+	for (int n = u16(); n > 0 && readOk; n--)
+		for (int len = u16(); len > 0 && readOk; len--) u8();
+
+	for (unsigned int n = u32(); n > 0 && readOk; n--)
+	{
+		Area a;
+		u32(); u8();	// id, attributes
+		read(&a, sizeof(a));
+		areas.push_back(a);
+		for (int d = 0; d < 4; d++)
+			for (unsigned int c = u32(); c > 0 && readOk; c--) u32();
+		for (int c = u8(); c > 0 && readOk; c--)
+		{
+			Spot s;
+			u32();
+			read(s.pos, sizeof(s.pos));
+			s.flags = u8();
+			spots.push_back(s);
+		}
+		for (int c = u8(); c > 0 && readOk; c--) { u32(); u32(); u8(); u32(); u8(); }	// approach areas
+		for (unsigned int c = u32(); c > 0 && readOk; c--)	// encounter paths
+		{
+			u32(); u8(); u32(); u8();
+			for (int k = u8(); k > 0 && readOk; k--) { u32(); u8(); }
+		}
+		u16();	// place
+	}
+	fclose(fp);
+
+	int good = 0, ideal = 0, byPatch = 0, wrong = 0;
+	for (const Spot &s : spots)
+	{
+		Vector eye(s.pos[0], s.pos[1], s.pos[2] + 36.0f);
+		float farthest = 0.0f, loX = 1e9f, loY = 1e9f, hiX = -1e9f, hiY = -1e9f;
+		for (const Area &a : areas)
+			for (float y = a.lo[1] + 12.5f; y < a.hi[1]; y += 25.0f)
+				for (float x = a.lo[0] + 12.5f; x < a.hi[0]; x += 25.0f)
+				{
+					float u = (x - a.lo[0]) / (a.hi[0] - a.lo[0]), v = (y - a.lo[1]) / (a.hi[1] - a.lo[1]);
+					float north = a.lo[2] + u * (a.neZ - a.lo[2]), south = a.swZ + u * (a.hi[2] - a.swZ);
+					Vector to(x, y, north + v * (south - north) + 36.0f);
+					float range = (to - eye).Length();
+					if (range < 1000.0f) continue;
+					TraceResult tr;
+					E_TraceLine(eye, to, 1, nullptr, &tr);
+					if (tr.flFraction != 1.0f || tr.fStartSolid) continue;
+					farthest = std::max(farthest, range);
+					loX = std::min(loX, x); hiX = std::max(hiX, x);
+					loY = std::min(loY, y); hiY = std::max(hiY, y);
+				}
+
+		int expected = 0;
+		if (farthest > 0.0f)
+		{
+			bool patch = (hiX - loX) * (hiY - loY) >= 200.0f * 200.0f;
+			expected = (patch || farthest >= 1500.0f) ? 4 : 2;
+			if (patch && farthest < 1500.0f) byPatch++;
+		}
+		int rated = s.flags & 6;
+		good += rated == 2;
+		ideal += rated == 4;
+		if (rated != expected)
+		{
+			wrong++;
+			printf("[harness] spot (%.0f,%.0f): rated %d, expected %d (sees %.0f units, patch %.0fx%.0f)\n",
+				s.pos[0], s.pos[1], rated, expected, farthest, hiX - loX, hiY - loY);
+		}
+	}
+	printf("[harness] hiding spots=%d good=%d ideal=%d, ideal by patch alone=%d, wrong ratings=%d\n", (int)spots.size(), good, ideal, byPatch, wrong);
+	return readOk && byPatch > 0 && wrong == 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *plugin = argc > 1 ? argv[1] : "./tsugibot_mm_i386.so";
@@ -2429,6 +2531,7 @@ int main(int argc, char **argv)
 	g_longJumpMode = argc > 2 && !strcmp(argv[2], "longjump");
 	g_elevatorMode = argc > 2 && !strcmp(argv[2], "elevator");
 	g_doorsMode = argc > 2 && !strcmp(argv[2], "doors");
+	g_sniperMode = argc > 2 && !strcmp(argv[2], "sniper");
 	if (g_doorsMode)
 		setenv("HARNESS_TIME", "180", 0);	// time to wander off, and to find the way in once it opens
 
@@ -2621,6 +2724,13 @@ int main(int argc, char **argv)
 
 	if (!strcmp(mode, "nav"))
 		return 0;
+
+	if (g_sniperMode)
+	{
+		bool ok = CheckSniperSpots((g_gameDir + "/maps/harness_box.nav").c_str());
+		printf("[harness] RESULT: %s\n", ok ? "PASS" : "FAIL");
+		return ok ? 0 : 3;
+	}
 
 	// everyone fights with a gauss: bots should charge it, and never overcharge
 	if (!strcmp(mode, "gauss"))
