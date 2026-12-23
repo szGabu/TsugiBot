@@ -229,6 +229,9 @@ bool CTsugiBotManager::LoadNavigationMap()
 	// block the ways through doors that never open (after the lifts: those aren't doors)
 	TheDoors.Build();
 
+	// find out where each item can be picked up from (after the doors: not from behind a sealed one)
+	TheItems.Build();
+
 	return true;
 }
 

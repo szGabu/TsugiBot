@@ -61,6 +61,9 @@ struct BotWeaponAltFire
 	bool IsValid() const { return button != 0 && maxRange > 0.0f; }
 };
 
+// WeaponList flag (dlls/weapons.h): grenades, satchels, tripmines and snarks
+enum { WEAPONFLAG_LIMITINWORLD = 8 };
+
 struct BotWeaponInfo
 {
 	bool valid;

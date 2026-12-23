@@ -16,6 +16,7 @@
 #include "bot/game_kind.h"
 #include "bot/tsugibot_lift.h"
 #include "bot/tsugibot_door.h"
+#include "bot/tsugibot_item.h"
 
 class CTsugiBot;
 
@@ -221,19 +222,32 @@ public:
 	virtual void OnExit(CTsugiBot *me);
 	virtual const char *GetName() const { return "Scavenge"; }
 
-	edict_t *FindTarget(CTsugiBot *me, float minScore);		// most worthwhile thing in sight to collect, or nullptr
+	// how much of the map's items a bot knows about, by skill
+	enum Knowledge
+	{
+		BY_SIGHT,		// only what it can see right now
+		BY_MEMORY,		// and the map's items it has seen before
+		WHOLE_MAP,		// every item of the map
+	};
+	static Knowledge GetKnowledge(const CTsugiBot *me);
+
+	edict_t *FindTarget(CTsugiBot *me, float minScore);		// most worthwhile thing we know of and can get to, or nullptr
+	void UpdateMemory(CTsugiBot *me);						// remember the items in view, call often
 
 private:
-	float GetValue(CTsugiBot *me, edict_t *pEntity, bool *isCharger);
+	float GetValue(CTsugiBot *me, edict_t *pEntity);
+	bool IsRemembered(int spot) const;
+	void Remember(int spot);
 	bool SelectTarget(CTsugiBot *me);
 	void GiveUpTarget(CTsugiBot *me);
 	bool IsIgnored(const edict_t *pEntity) const;
-	void Ignore(const edict_t *pEntity);
+	void Ignore(const edict_t *pEntity, float duration);
 
 	EntityHandle<> m_target;
 	bool m_isCharger;
 	Vector m_targetPos;					// item origin, or charger center
 	Vector m_goalPos;					// where we walk to
+	float m_travelTime;					// how long the way to the last target found should take
 	CountdownTimer m_targetTimer;		// give up on the target when this runs out
 	int m_collected;
 
@@ -241,8 +255,17 @@ private:
 	float m_lastCharge;
 	CountdownTimer m_chargeTimer;
 
+	// the last search's result, for whoever asks again in the same frame
+	EntityHandle<> m_found;
+	float m_foundTime = -1.0f;
+
+	// the map's item spots we've seen (see CItemManager::GetSpot)
+	std::vector<bool> m_remembered;
+	int m_rememberedGeneration = -1;
+	CountdownTimer m_memoryTimer;
+
 	// targets we failed to collect, skipped for a while
-	enum { MAX_IGNORED = 8 };
+	enum { MAX_IGNORED = 16 };
 	struct IgnoredTarget
 	{
 		const edict_t *entity;

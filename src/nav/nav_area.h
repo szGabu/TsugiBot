@@ -468,6 +468,9 @@ bool NavDoor_IsLinkBlocked(const CNavArea *from, const CNavArea *to);
 bool NavDoor_IsSealedOff(const CNavArea *area);
 void NavDoor_OnAreaDestroyed(const CNavArea *area);	// null: the whole mesh
 
+// Items are paired with the area they are collected from (see tsugibot_item.cpp)
+void NavItem_OnAreaDestroyed(const CNavArea *area);	// null: the whole mesh
+
 // How the area handed to a path cost functor is entered from its parent.
 // Set by NavAreaBuildPath() right before each cost call, so a functor can
 // tell a lift ride apart from a walk or a drop between the same two areas.

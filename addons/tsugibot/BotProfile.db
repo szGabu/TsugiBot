@@ -8,7 +8,8 @@
 //   <Template>[+<Template>...] <BotName> ... End
 //
 // Attributes:
-//   Skill            0-100   aim, reaction to noises, peripheral vision
+//   Skill            0-100   aim, reaction to noises, peripheral vision,
+//                            knowledge of the map's items
 //   Aggression       0-100   how eagerly it fights, how far it chases
 //   Teamwork         0-100   how often it follows human teammates
 //   ReactionTime     seconds before it "sees" a new enemy
