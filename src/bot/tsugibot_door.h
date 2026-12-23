@@ -18,6 +18,12 @@
 // are checked every few seconds: one that moves after all (a plugin opened
 // it, or something we didn't understand did) is unblocked for the rest of
 // the map.
+//
+// Use-only and button doors are opened by the bots themselves (see
+// CTsugiBot::UpdateDoorMovement): with +use on the door, or by walking to a
+// button that fires it, when that button is in sight or close by. The links
+// through those doors are remembered too, so a bot that couldn't open one
+// plans around it for a while.
 
 #pragma once
 
@@ -48,6 +54,11 @@ public:
 	bool IsBlocking() const { return m_kind == SEALED && !m_opened; }
 	const std::vector<edict_t *> &GetButtons() const { return m_buttons; }
 
+	bool IsBotOpened() const { return m_kind == USE_ONLY || m_kind == BUTTON; }	// a bot can open it, but not by walking into it
+	bool IsShut() const { return !HasMoved(); }
+	bool IsMoving() const;
+	Vector GetClosestPoint(const Vector &pos) const;							// on its box, when closed
+
 	static const char *KindName(Kind kind);
 
 private:
@@ -62,7 +73,7 @@ private:
 	Vector m_closedOrigin;
 	Vector m_closedAngles;
 	Vector m_absmin, m_absmax;			// where it blocks, when closed
-	std::vector<edict_t *> m_buttons;	// for BUTTON doors (later work: walk to them)
+	std::vector<edict_t *> m_buttons;	// for BUTTON doors (directly or through a relay)
 };
 
 class CDoorManager
@@ -78,6 +89,9 @@ public:
 
 	bool IsLinkBlocked(const CNavArea *from, const CNavArea *to) const;
 	bool IsSealedOff(const CNavArea *area) const;
+
+	const std::vector<int> *GetLinkDoors(const CNavArea *from, const CNavArea *to) const;	// use-only and button doors on this link, or null
+	int FindDoorOnWalk(const Vector &a, const Vector &b, float *fraction = nullptr) const;	// first such door, shut or moving, on a straight walk (floor positions), or -1
 
 	int GetDoorCount() const { return (int)m_doors.size(); }
 	const CDoor *GetDoor(int index) const { return (index >= 0 && index < (int)m_doors.size()) ? &m_doors[index] : nullptr; }
@@ -105,6 +119,7 @@ private:
 		bool operator<(const Link &other) const { return from < other.from || (from == other.from && to < other.to); }
 	};
 	std::map<Link, int> m_blocked;				// blocked link -> the door blocking it
+	std::map<Link, std::vector<int>> m_doorLinks;	// link -> the use-only and button doors on it
 	std::set<const CNavArea *> m_sealedOff;		// areas no spawn point reaches any more
 };
 

@@ -491,6 +491,8 @@ public:
 
 	bool IsUsingLift() const { return m_pathLift >= 0; }				// are we waiting for, or riding, a lift on our path
 	bool IsLiftAvoided(int lift) const;									// did we give up on this lift a short while ago
+	bool IsDoorAvoided(int door) const;									// did we fail to open this door a short while ago
+	float GetDoorPathCost(const CNavArea *from, const CNavArea *to) const;	// extra path cost of the shut doors between two areas, negative if we can't open one
 
 	void SetGoalEntity(edict_t *pEntity);
 	edict_t *GetGoalEntity();
@@ -679,6 +681,28 @@ private:
 		float until;
 	}
 	m_avoidedLift[MAX_AVOIDED_LIFTS];
+
+	// opening doors
+	int m_door;									// index of the last door we worked on, or -1
+	int m_doorTries;							// times we used it, or pressed a button for it, and it stayed shut
+	float m_doorTimestamp;						// when we started on it
+	float m_doorActiveTimestamp;				// last time we worked on it
+	float m_doorPressTimestamp;					// last time we used it or pressed its button
+	float m_doorPatience;						// how long it may take to move after that
+	edict_t *m_doorButton;						// the button we are walking to
+	float m_doorButtonTimestamp;				// when we picked it
+	enum { MAX_DOOR_ROUTE = 32 };
+	Vector m_doorRoute[MAX_DOOR_ROUTE];			// the way to it, apart from our path
+	int m_doorRouteLength;
+	int m_doorRouteIndex;
+
+	enum { MAX_AVOIDED_DOORS = 4 };
+	struct AvoidedDoor
+	{
+		int door;
+		float until;
+	}
+	m_avoidedDoor[MAX_AVOIDED_DOORS];
 	void BuildTrivialPath(const Vector *goal);									// build trivial path to goal, assuming we are already in the same area
 
 	CountdownTimer m_repathTimer;												// must have elapsed before bot can pathfind again
@@ -701,6 +725,17 @@ private:
 	edict_t *FindLiftButton(const CLift *lift, bool onLift) const;				// a button that fires the lift we can reach from here
 	bool PressLiftButton(edict_t *pButton, const CLift *stayOn = nullptr);		// walk up to a button and use it - returns true when pressed
 	Vector ComputeLiftWaitPosition(const CLift *lift, int stop) const;
+
+	// doors (tsugibot_door.cpp)
+	void ResetDoorMovement();
+	bool UpdateDoorMovement();													// open the shut doors on our path - returns true while it drives our movement
+	int FindDoorOnPath(float maxRange, Vector *crossing = nullptr) const;		// first shut or moving door on our path, or -1
+	bool FindDoorButton(const CDoor *door);										// pick a button in sight or close by, and the way to it
+	bool PressDoorButton();														// walk to it and press it - returns true when pressed
+	void ResumePathAfterDoorButton();
+	void AvoidDoor(int door, float duration);
+	void GiveUpOnDoor();														// destroys the path
+
 	void SetPathIndex(int newIndex);											// set the current index along the path
 	void DrawPath();
 	int FindOurPositionOnPath(Vector *close, bool local = false) const;										// compute the closest point to our current position on our path
@@ -1431,6 +1466,12 @@ public:
 
 			// compute distance travelled along path so far
 			float cost = dist + fromArea->GetCostSoFar();
+
+			// shut doors take time to open, and we gave up on some
+			float doorCost = m_bot->GetDoorPathCost(fromArea, area);
+			if (doorCost < 0.0f)
+				return -1.0f;
+			cost += doorCost;
 
 			// zombies ignore all path penalties
 			if (cv_bot_zombie.value > 0.0f)

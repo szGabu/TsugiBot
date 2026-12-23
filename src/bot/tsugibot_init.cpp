@@ -92,6 +92,7 @@ CTsugiBot::CTsugiBot()
 	m_liftActiveTimestamp = 0.0f;
 	for (int i = 0; i < MAX_AVOIDED_LIFTS; i++)
 		m_avoidedLift[i].lift = -1;
+	ResetDoorMovement();
 	m_currentArea = nullptr;
 	m_lastKnownArea = nullptr;
 }
@@ -234,6 +235,7 @@ void CTsugiBot::ResetValues()
 	m_liftTimestampLift = -1;
 	for (int i = 0; i < MAX_AVOIDED_LIFTS; i++)
 		m_avoidedLift[i].lift = -1;
+	ResetDoorMovement();
 
 	m_huntState.ClearHuntArea();
 
