@@ -2789,31 +2789,30 @@ void ClassifySniperSpot(HidingSpot *spot)
 					// keep track of how far we can see
 					float rangeSq = (eye - walkable).LengthSquared();
 					if (rangeSq > farthestRangeSq)
-					{
 						farthestRangeSq = rangeSq;
 
-						if (rangeSq >= minSniperRangeSq)
+					if (rangeSq >= minSniperRangeSq)
+					{
+						// this is a sniper spot
+						// determine how good of a sniper spot it is by keeping track of the snipable area
+						// (every visible point in sniper range counts, not only the farthest one so far)
+						if (found)
 						{
-							// this is a sniper spot
-							// determine how good of a sniper spot it is by keeping track of the snipable area
-							if (found)
-							{
-								if (walkable.x < sniperExtent.lo.x)
-									sniperExtent.lo.x = walkable.x;
-								if (walkable.x > sniperExtent.hi.x)
-									sniperExtent.hi.x = walkable.x;
+							if (walkable.x < sniperExtent.lo.x)
+								sniperExtent.lo.x = walkable.x;
+							if (walkable.x > sniperExtent.hi.x)
+								sniperExtent.hi.x = walkable.x;
 
-								if (walkable.y < sniperExtent.lo.y)
-									sniperExtent.lo.y = walkable.y;
-								if (walkable.y > sniperExtent.hi.y)
-									sniperExtent.hi.y = walkable.y;
-							}
-							else
-							{
-								sniperExtent.lo = walkable;
-								sniperExtent.hi = walkable;
-								found = true;
-							}
+							if (walkable.y < sniperExtent.lo.y)
+								sniperExtent.lo.y = walkable.y;
+							if (walkable.y > sniperExtent.hi.y)
+								sniperExtent.hi.y = walkable.y;
+						}
+						else
+						{
+							sniperExtent.lo = walkable;
+							sniperExtent.hi = walkable;
+							found = true;
 						}
 					}
 				}
