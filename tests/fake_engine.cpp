@@ -149,10 +149,15 @@ public:
 static FakeEntity g_fakePlayerEntity[MAX_PLAYERS + 1];
 static int g_nextUserId = 1;
 static bool g_teamplay = false;
+// "teaminfo": two teams only TeamInfo tells. "ffainfo": a free for all with
+// everyone on one scoreboard team. "ffamodel": a free for all whose
+// scoreboard team is the player's model. "coop": everyone against monsters.
+static bool g_teamInfoMode = false, g_ffaInfoMode = false, g_ffaModelMode = false, g_coopMode = false;
+static int g_sameModelHits = 0;
 static int g_teamHits = 0, g_enemyHits = 0;
 static cvar_t g_cvTeamplay = { "mp_teamplay", "0", 0, 0.0f, nullptr };
 
-static const int MSG_WEAPONLIST = 64, MSG_CURWEAPON = 65, MSG_AMMOX = 66, MSG_DEATHMSG = 67, MSG_SAYTEXT = 68, MSG_TEXTMSG = 69;
+static const int MSG_WEAPONLIST = 64, MSG_CURWEAPON = 65, MSG_AMMOX = 66, MSG_DEATHMSG = 67, MSG_SAYTEXT = 68, MSG_TEXTMSG = 69, MSG_TEAMINFO = 70;
 
 // ---------------------------------------------------------------------------
 // world geometry
@@ -1223,12 +1228,32 @@ static void UpdateItems(int i, edict_t *player, unsigned short buttons)
 	}
 }
 
+// friendly fire is off: hits between these two do nothing
+static bool SameTeam(edict_t *a, edict_t *b)
+{
+	int ia = E_IndexOfEdict(a), ib = E_IndexOfEdict(b);
+	if (g_ffaModelMode && (ia % 2) == (ib % 2))
+		g_sameModelHits++;
+
+	return g_coopMode || (g_teamplay && a->v.team == b->v.team) || (g_teamInfoMode && (ia % 2) == (ib % 2));
+}
+
 static void SpawnPlayer(int i)
 {
 	edict_t *e = &g_edicts[i];
 	PlayerState &ps = g_player[i];
 
 	Vector spot = g_spawns[rand() % g_spawns.size()];
+
+	// allies don't shoot each other out of a shared spot: take a free one, as
+	// the game does (in the other modes a fight sorts it out)
+	for (size_t n = 0; g_coopMode && n < g_spawns.size(); n++)
+	{
+		bool taken = false;
+		for (int j = 1; j <= MAX_PLAYERS; j++)
+			taken = taken || (j != i && g_player[j].inUse && g_edicts[j].v.deadflag == DEAD_NO && (g_edicts[j].v.origin - g_spawns[n]).Length() < 64.0f);
+		if (!taken) { spot = g_spawns[n]; break; }
+	}
 
 	// "elevator": the first spawn is on the mezzanine, with the lift down
 	// below, so the bot has to call it before it can ride down
@@ -1307,12 +1332,39 @@ static void SpawnPlayer(int i)
 
 static qboolean Game_ClientConnect(edict_t *, const char *, const char *, char[128]) { return TRUE; }
 
+static void SendTeamInfo(int dest, edict_t *to, int player, const char *team)
+{
+	E_MessageBegin(dest, MSG_TEAMINFO, nullptr, to);
+	E_WriteByte(player);
+	E_WriteString(team);
+	E_MessageEnd();
+}
+
+static void AnnounceTeam(int i)
+{
+	const char *side = i % 2 ? "blue" : "red";
+	if (g_teamInfoMode)
+	{
+		SendTeamInfo(MSG_ALL, nullptr, i, side);
+		// a chat plugin fakes the other team to one client: not a real change
+		SendTeamInfo(MSG_ONE, &g_edicts[i], i, i % 2 ? "red" : "blue");
+	}
+	else if (g_ffaInfoMode)
+		SendTeamInfo(MSG_ALL, nullptr, i, "Players");
+	else if (g_ffaModelMode)
+	{
+		InfoSet(g_player[i].info, 512, "model", side);
+		SendTeamInfo(MSG_ALL, nullptr, i, side);
+	}
+}
+
 static void Game_ClientPutInServer(edict_t *e)
 {
 	int i = E_IndexOfEdict(e);
 	e->pvPrivateData = &g_fakePlayerEntity[i];	// the game's CBasePlayer
 	SendWeaponList(i);
 	SpawnPlayer(i);
+	AnnounceTeam(i);
 
 	if (g_plugDllPost.pfnClientPutInServer)
 		g_plugDllPost.pfnClientPutInServer(e);
@@ -1566,7 +1618,7 @@ static void FireWeapon(int i)
 		if (v >= 1 && v <= MAX_PLAYERS && tr.pHit->v.deadflag == DEAD_NO)
 		{
 			ps.shotsHit++;
-			if (g_teamplay && tr.pHit->v.team == e->v.team)
+			if (SameTeam(e, tr.pHit))
 			{
 				g_teamHits++;	// friendly fire off: no damage
 				return;
@@ -1646,7 +1698,7 @@ static void GaussShot(int i, float dmg)
 	if (v < 1 || v > MAX_PLAYERS || tr.pHit->v.deadflag != DEAD_NO)
 		return;
 	ps.shotsHit++;
-	if (g_teamplay && tr.pHit->v.team == e->v.team) { g_teamHits++; return; }
+	if (SameTeam(e, tr.pHit)) { g_teamHits++; return; }
 	g_enemyHits++;
 	tr.pHit->v.health -= dmg;
 	tr.pHit->v.dmg_take += dmg;
@@ -2200,6 +2252,7 @@ static int M_GetUserMsgID(plid_t, const char *name, int *size)
 	if (!strcmp(name, "CurWeapon")) return MSG_CURWEAPON;
 	if (!strcmp(name, "AmmoX")) return MSG_AMMOX;
 	if (!strcmp(name, "DeathMsg")) return MSG_DEATHMSG;
+	if (!strcmp(name, "TeamInfo")) return MSG_TEAMINFO;
 	if (!strcmp(name, "SayText")) return MSG_SAYTEXT;
 	if (!strcmp(name, "TextMsg")) return MSG_TEXTMSG;
 	return 0;
@@ -2504,7 +2557,11 @@ int main(int argc, char **argv)
 	if (!strcmp(mode, "dual"))
 		return RunDualLoadTest(plugin);
 
-	g_monsterMode = !strcmp(mode, "monsters") || !strcmp(mode, "amxx");
+	g_monsterMode = !strcmp(mode, "monsters") || !strcmp(mode, "amxx") || !strcmp(mode, "coop");
+	g_coopMode = !strcmp(mode, "coop");
+	g_teamInfoMode = !strcmp(mode, "teaminfo");
+	g_ffaInfoMode = !strcmp(mode, "ffainfo");
+	g_ffaModelMode = !strcmp(mode, "ffamodel");
 	g_amxxMode = !strcmp(mode, "amxx");
 
 	LoadedPlugin pl;
@@ -2610,6 +2667,9 @@ int main(int argc, char **argv)
 		Console(cmd);
 	}
 
+	if (g_coopMode)
+		Console("tsugibot_gamekind coop");
+
 	// 1) nav generation: adding a bot with no nav file starts generation
 	Console("tsugibot_add");
 	RunFrames(600.0f, 0.05f);	// generation is time-sliced
@@ -2668,7 +2728,7 @@ int main(int argc, char **argv)
 
 	// 2) bots: free for all
 	{
-		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || g_monsterMode || g_elevatorMode) ? "1" : "4"));
+		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || (g_monsterMode && !g_coopMode) || g_elevatorMode) ? "1" : "4"));
 		Console(q);
 	}
 	RunFrames(3.0f, 0.02f);
@@ -2783,6 +2843,8 @@ int main(int argc, char **argv)
 		for (FakeMonster &m : g_monsters)
 		{
 			printf("[harness] %-22s relation=%2d hits=%d kills=%d\n", m.classname, m.relation, m.hits, m.kills);
+			// a squad's crossfire may clip a hornet ("monsters" checks they're no targets)
+			if (g_coopMode && m.owner >= 0) continue;
 			if (m.mustSurvive) friendHits += m.hits;
 			else hostileKills += m.kills;
 		}
@@ -2795,6 +2857,19 @@ int main(int argc, char **argv)
 			pass = pass && g_irelationshipCalls > 0 && g_fakeConfigManager.m_loads == 1 && g_fakeConfigManager.m_closes == 1;
 		else
 			pass = pass && g_irelationshipCalls == 0 && g_classifyCalls == 0;	// Metamod only: no virtual calls
+	}
+	// bots may only hit an ally by stray fire: weapon spread and crossing paths
+	// cost up to 3% of the shots, while bots that fight each other land most
+	if (g_teamInfoMode)
+		pass = pass && g_enemyHits > 0 && g_teamHits * 20 < totalShots;
+	if (g_coopMode)
+		pass = pass && g_enemyHits == 0 && g_teamHits * 20 < totalShots;
+	if (g_ffaInfoMode)
+		pass = pass && g_teamHits == 0;
+	if (g_ffaModelMode)
+	{
+		printf("[harness] hits on players with the same model=%d\n", g_sameModelHits);
+		pass = pass && g_sameModelHits > 0;
 	}
 	if (g_elevatorMode)
 	{

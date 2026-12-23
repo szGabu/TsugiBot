@@ -14,7 +14,7 @@ enum GameKind
 {
 	GAMEKIND_ARENA,			// fast paced deathmatch (HLDM, Opposing Force, ...)
 	GAMEKIND_TACTICAL,		// slow, cautious play: the original CS bot behavior
-	GAMEKIND_COOP,			// cooperative play against monsters (placeholder, plays as Arena for now)
+	GAMEKIND_COOP,			// cooperative play against monsters: players are allies (otherwise tuned as Arena for now)
 
 	NUM_GAME_KINDS
 };
