@@ -50,6 +50,9 @@ struct GameKindProfile
 
 	// long jump module
 	bool useLongJump;				// bots carrying it long jump while moving and in combat
+
+	// gauss
+	bool useGaussJump;				// hunting bots let the kick of a charged gauss shot throw them down their path
 };
 
 // Re-evaluate the game kind from tsugibot_gamekind and the game dir.

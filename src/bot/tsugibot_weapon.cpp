@@ -308,6 +308,8 @@ void CTsugiBot::StopChargingWeapon()
 	m_chargeStartTime = 0.0f;
 	m_chargeWeaponId = 0;
 	m_isChargeWallShot = false;
+	m_isVentingCharge = false;
+	CancelGaussJump();
 }
 
 void CTsugiBot::ReleaseChargedWeapon()
@@ -352,6 +354,18 @@ void CTsugiBot::UpdateChargedFire()
 	// never hold the charge long enough to hurt ourselves
 	if (held >= charge.maxHoldTime)
 	{
+		// With nobody to shoot, a shot at whatever we happen to look at would
+		// throw us backwards, off a ledge at worst. Fired straight up, the
+		// kick only pushes us into the floor (GetKickJumpView()).
+		const float ventTime = 0.5f;
+		if (charge.kickSpeed > 0.0f && gpGlobals->deathmatch != 0.0f && !IsEnemyVisible() && held < charge.maxHoldTime + ventTime)
+		{
+			m_isVentingCharge = true;
+			if (!IsKickJumpPending())
+				KickJump();
+			return;
+		}
+
 		ReleaseChargedWeapon();
 		return;
 	}

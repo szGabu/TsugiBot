@@ -77,7 +77,7 @@
 #define DbgAssert(x) ((void)0)
 #define NOXREF
 
-#define TSUGIBOT_VERSION "0.4.0"
+#define TSUGIBOT_VERSION "0.5.0"
 #define TSUGIBOT_LOGTAG  "TSUGIBOT"
 
 // ---------------------------------------------------------------------------
@@ -256,6 +256,7 @@ extern cvar_t cv_bot_mimic_yaw_offset;
 extern cvar_t cv_bot_auto_generate;
 extern cvar_t cv_bot_gamekind;
 extern cvar_t cv_bot_longjump;
+extern cvar_t cv_bot_gaussjump;
 extern cvar_t cv_bot_profile_db;
 
 #endif // TSUGIBOT_COMMON_H

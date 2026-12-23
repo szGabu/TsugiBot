@@ -24,6 +24,7 @@ static const GameKindProfile s_profiles[NUM_GAME_KINDS] =
 		false,			// crouchAtHidingSpot
 		true,			// scavenge
 		true,			// useLongJump
+		true,			// useGaussJump
 	},
 
 	// GAMEKIND_TACTICAL: the original CS bot numbers
@@ -45,6 +46,7 @@ static const GameKindProfile s_profiles[NUM_GAME_KINDS] =
 		true,			// crouchAtHidingSpot
 		false,			// scavenge
 		false,			// useLongJump
+		false,			// useGaussJump
 	},
 
 	// GAMEKIND_COOP: placeholder, plays like Arena until it gets its own tuning
@@ -66,6 +68,7 @@ static const GameKindProfile s_profiles[NUM_GAME_KINDS] =
 		false,			// crouchAtHidingSpot
 		true,			// scavenge
 		true,			// useLongJump
+		true,			// useGaussJump
 	},
 };
 

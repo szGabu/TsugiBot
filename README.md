@@ -10,6 +10,7 @@ TsugiBots **do not need waypoints**. They navigate with a `.nav` navigation mesh
 - No waypoint files. The navigation mesh is loaded from `maps/<mapname>.nav` when the map starts, and built automatically if it doesn't exist.
 - Bots see and hear (footsteps, gunfire, noises), investigate, hide, hunt, follow human teammates, collect items and use wall chargers.
 - Bots that carry the long jump module use it all the time: down long straight stretches of their path, and from side to side towards their target in a fight. Every jump is checked first so it never ends in a wall, a pit, lava or a fall that hurts.
+- Bots with a gauss jump with it while they hunt: a charged shot at the floor behind them throws them down long open stretches of their path. The jump is checked before the charge starts and again before the shot.
 - Bots use lifts. Vertical `func_door` and `func_plat` elevators are found when the map loads and their two floors are linked in the navigation mesh, so bots plan routes through them. A bot calls the lift with its button when it's on the other floor, waits beside the shaft instead of walking into it, presses the button once aboard (from the lift itself when it can reach it), rides, and steps off at the top. Buttons are found through `trigger_relay` and `multi_manager` too. A bot that can't get a lift to move within 30 seconds leaves it alone for a minute.
 - Bots know which doors never open. A `func_door` or `func_door_rotating` with a name that no entity of the map fires or refers to, that can't be touched, used or shot open and doesn't start open, is sealed: the navigation links through it are blocked in memory (the `.nav` file is never changed), and the rooms only reachable through it are left out of hunting, hiding and item collecting. A door the plugin can't be sure about counts as openable. Sealed doors are checked every few seconds, and one that moves after all (a plugin opened it, say) is a way through again for the rest of the map.
 - Bots recognize and fight monsters (`FL_MONSTER` entities), with optional help from AMX Mod X.
@@ -97,6 +98,7 @@ All convars are registered with the `tsugibot_` prefix, so TsugiBot can sit next
 | --- | --- | --- |
 | `tsugibot_gamekind` | `auto` | How bots play: `auto` (detect from the game directory), `arena`, `tactical` or `coop`. See [Mod Support](#mod-support). |
 | `tsugibot_longjump` | `1` | If non-zero, bots that carry the long jump module use it, in game kinds that allow it (`arena` and `coop`). |
+| `tsugibot_gaussjump` | `1` | If non-zero, hunting bots use the kick of a charged gauss shot to cover ground, in game kinds that allow it (`arena` and `coop`). |
 | `tsugibot_walk` | `0` | If non-zero, bots walk along their paths instead of running. |
 | `tsugibot_zombie` | `0` | If non-zero, bots stand still and do nothing, for testing. |
 | `tsugibot_stop` | `0` | If non-zero, bots stop acting after their basic per-frame update. |
@@ -138,6 +140,7 @@ Tactical games have CS-Specific behavior stripped, so normal CSBots may be more 
 Other mod related behavior:
 
 - **Long jump.** A bot has the long jump module when its `slj` physics key is `1`. That is the key the game sets on pickup and the player movement code reads back, in every mod built on the Half-Life player movement code, so no mod is special-cased. Bots launch it the way players do (duck and jump while moving) and simulate the jump's arc against the map and the navigation mesh before every jump.
+- **Gauss jumping.** Only in multiplayer, where a charged gauss shot pushes its shooter back (five units per second for each point of damage). A bot needs at least 40 uranium and 50 health, and hasn't seen an enemy or been hurt for 3 seconds. It charges for 0.6 to 1.2 seconds, depending on the room ahead, so it never comes near overcharging, and shoots the floor steeply enough that the beam doesn't bounce back. If the jump isn't safe once the charge is ready, the bot keeps the charge for the next enemy. A charge nobody turned up for is fired at the ceiling, where the kick can't throw the bot anywhere. Three shots in a row that don't move the bot, as in mods without the kick, turn gauss jumping off.
 - **Teams.** Team games (`mp_teamplay`) pick a bot's team through its player model.
 - **Weapons.** Bots know the Half-Life deathmatch weapons (9mmAR, shotgun, 357, crossbow, RPG, gauss, egon, and so on), including alt-fire. `WeaponPreference` in a profile may list weapons of several mods, since unknown names are ignored.
 - **Models.** Mods whose `liblist.gam` sets `"nomodels" "1"` ignore model and color settings, and keep the game's own.
