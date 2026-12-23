@@ -25,7 +25,7 @@ static const float LongJumpWallMargin = 32.0f;
 
 // After landing the player slides a while before friction brings the long
 // jump speed back down to running speed: the ground must hold that far.
-static const float LongJumpSlideRange = 100.0f;
+static const float LongJumpSlideRange = 200.0f;
 
 // The game sets the "slj" physics key to "1" on players that picked up the
 // long jump module and reads it back in PM_Jump, the same way in every mod
@@ -66,13 +66,10 @@ bool CTsugiBot::IsLongJumpSafe(float yaw) const
 	return CheckLongJump(yaw, &landing);
 }
 
-// Everything a long jump needs, other than a place to land
-bool CTsugiBot::CanStartLongJump(float minSpeed)
+// Running freely on the ground, with nothing that a big jump would interrupt
+bool CTsugiBot::CanLeaveGround(float minSpeed)
 {
-	if (cv_bot_longjump.value <= 0.0f || !TheGameKind().useLongJump)
-		return false;
-
-	if (gpGlobals->time < m_nextLongJumpTimestamp || IsLongJumpPending())
+	if (IsLongJumpPending())
 		return false;
 
 	if (!IsAlive() || !(pev->flags & FL_ONGROUND) || (pev->flags & FL_DUCKING) || IsCrouching())
@@ -81,7 +78,16 @@ bool CTsugiBot::CanStartLongJump(float minSpeed)
 	if (pev->waterlevel >= 2 || IsOnLadder() || IsUsingLadder() || IsJumping() || m_isJumpCrouching)
 		return false;
 
-	if (pev->velocity.Make2D().IsLengthLessThan(minSpeed))
+	return !pev->velocity.Make2D().IsLengthLessThan(minSpeed);
+}
+
+// Everything a long jump needs, other than a place to land
+bool CTsugiBot::CanStartLongJump(float minSpeed)
+{
+	if (cv_bot_longjump.value <= 0.0f || !TheGameKind().useLongJump)
+		return false;
+
+	if (gpGlobals->time < m_nextLongJumpTimestamp || !CanLeaveGround(minSpeed))
 		return false;
 
 	return HasLongJump();
@@ -99,26 +105,42 @@ static bool IsHurtfulContents(int contents)
 	return contents == CONTENTS_LAVA || contents == CONTENTS_SLIME || contents == CONTENTS_SKY;
 }
 
-// Simulate a long jump along 'yaw' from where we stand. Returns true if it is
-// safe, with the spot (hull origin) where it lands.
-bool CTsugiBot::CheckLongJump(float yaw, Vector *landing) const
+// The gravity that pulls us down in a jump
+float CTsugiBot::GetJumpGravity() const
 {
 	float gravity = CVAR_GET_FLOAT("sv_gravity");
 	if (pev->gravity > 0.0f)
 		gravity *= pev->gravity;
 
+	return gravity;
+}
+
+// Simulate a long jump along 'yaw' from where we stand. Returns true if it is
+// safe, with the spot (hull origin) where it lands.
+bool CTsugiBot::CheckLongJump(float yaw, Vector *landing) const
+{
+	const Vector2D dir = YawToDir(yaw);
+	const Vector velocity(LongJumpSpeed * dir.x, LongJumpSpeed * dir.y, LongJumpUpSpeed);
+
+	return CheckJumpArc(pev->origin, velocity, LongJumpMaxFallSpeed, LongJumpSlideRange, landing);
+}
+
+// Simulate a jump that leaves 'start' (hull origin) at 'velocity'. It must not
+// land faster than 'maxFallSpeed', and needs ground to slide 'slideRange' on.
+bool CTsugiBot::CheckJumpArc(const Vector &start, const Vector &velocity, float maxFallSpeed, float slideRange, Vector *landing) const
+{
+	const float gravity = GetJumpGravity();
 	if (gravity <= 0.0f)
 		return false;
 
-	const Vector start = pev->origin;
-	const Vector2D dir = YawToDir(yaw);
-	const Vector velocity(LongJumpSpeed * dir.x, LongJumpSpeed * dir.y, LongJumpUpSpeed);
+	Vector2D dir = velocity.Make2D();
+	dir.NormalizeInPlace();
 
 	// Follow the arc with the standing hull (duck is let go right after the
 	// launch). Anything but a floor in the way means a crash.
 	const float timeStep = 0.075f;
 	const float maxTime = 1.5f;
-	const float maxDrop = (LongJumpMaxFallSpeed * LongJumpMaxFallSpeed - LongJumpUpSpeed * LongJumpUpSpeed) / (2.0f * gravity);
+	const float maxDrop = (maxFallSpeed * maxFallSpeed - velocity.z * velocity.z) / (2.0f * gravity);
 
 	Vector from = start;
 	bool landed = false;
@@ -177,10 +199,11 @@ bool CTsugiBot::CheckLongJump(float yaw, Vector *landing) const
 	Vector slideDir(dir.x, dir.y, 0.0f);
 	Vector slideFrom = *landing + Vector(0, 0, StepHeight);
 
-	const int slideChecks = 3;
+	const float slideStep = 34.0f;
+	const int slideChecks = Q_max(int(ceilf(slideRange / slideStep)), 1);
 	for (int i = 1; i <= slideChecks; i++)
 	{
-		Vector slideTo = slideFrom + slideDir * (LongJumpSlideRange * i / slideChecks);
+		Vector slideTo = slideFrom + slideDir * (slideRange / slideChecks);
 
 		UTIL_TraceHull(slideFrom, slideTo, ignore_monsters, human_hull, ENT(pev), &result);
 		if (result.fStartSolid)
@@ -189,7 +212,7 @@ bool CTsugiBot::CheckLongJump(float yaw, Vector *landing) const
 		// A wall stops the slide, that's fine, unless it is right where we
 		// land: we would smash into it before touching down.
 		bool blocked = result.flFraction < 1.0f;
-		if (blocked && (result.vecEndPos - slideFrom).Length2D() < LongJumpWallMargin)
+		if (blocked && (result.vecEndPos - *landing).Length2D() < LongJumpWallMargin)
 			return false;
 
 		slideTo = result.vecEndPos;
@@ -215,77 +238,52 @@ bool CTsugiBot::CheckLongJump(float yaw, Vector *landing) const
 	return true;
 }
 
-// While following a path: long jump down long straight stretches of it, when
-// the jump lands back on the path.
-bool CTsugiBot::TryPathLongJump()
+// The spot on the ground 'distance' further down our path. Fails if the path
+// ends less than 'endMargin' past it, or has ladders, crouching or its own
+// jumps on the way: those are left to the path follower.
+bool CTsugiBot::GetPathSpotAhead(float distance, float endMargin, Vector *spot) const
 {
-	const float minSpeed = 150.0f;
-	if (gpGlobals->time < m_nextLongJumpCheckTimestamp || !CanStartLongJump(minSpeed))
-		return false;
-
-	// a bot that can't long jump here is likely to be unable to a moment later
-	m_nextLongJumpCheckTimestamp = gpGlobals->time + RANDOM_FLOAT(0.2f, 0.4f);
-
 	if (!HasPath() || m_pathIndex < 1 || m_pathIndex >= m_pathLength)
 		return false;
 
-	// aim at the spot of the path one jump length away
-	const float jumpRange = 420.0f;
-	const float endMargin = 100.0f;
-
-	Vector2D origin = pev->origin.Make2D();
-	Vector aim;
 	float along = 0.0f;
 	bool found = false;
-	Vector2D from = origin;
+	Vector from(pev->origin.x, pev->origin.y, pev->origin.z - HalfHumanHeight);
 
 	for (int i = m_pathIndex; i < m_pathLength; i++)
 	{
-		// leave ladders and the path's own jumps to the path follower
 		if (m_path[i].ladder || (m_path[i].area->GetAttributes() & (NAV_JUMP | NAV_CROUCH)))
 			return false;
 
-		Vector2D to = m_path[i].pos.Make2D();
-		float length = (to - from).Length();
+		const Vector &to = m_path[i].pos;
+		const float length = (to - from).Length2D();
 
-		if (!found && along + length >= jumpRange)
+		if (!found && along + length >= distance)
 		{
-			float t = (jumpRange - along) / length;
-			Vector2D spot = from + t * (to - from);
-			aim = Vector(spot.x, spot.y, m_path[i].pos.z);
+			const float t = (length > 0.0f) ? (distance - along) / length : 0.0f;
+			*spot = from + t * (to - from);
 			found = true;
 		}
 
 		along += length;
 		from = to;
 
-		if (found && along >= jumpRange + endMargin)
-			break;
+		if (found && along >= distance + endMargin)
+			return true;
 	}
 
 	// too close to the end of the path: we'd overshoot it
-	if (!found || along < jumpRange + endMargin)
-		return false;
+	return false;
+}
 
-	const float yaw = UTIL_VecToYaw(aim - pev->origin);
-
-	// don't jump sideways out of a turn: we must already head that way
-	Vector2D heading = pev->velocity.Make2D();
-	heading.NormalizeInPlace();
-	Vector2D jumpDir = YawToDir(yaw);
-	const float maxHeadingAngleCos = 0.7f;	// 45 degrees
-	if (DotProduct(heading, jumpDir) < maxHeadingAngleCos)
-		return false;
-
-	Vector landing;
-	if (!CheckLongJump(yaw, &landing))
-		return false;
-
-	// it must land back on the path, ahead of us
+// Which part of our path, ahead of us, does a jump that lands here (hull
+// origin) come down on? -1 if it misses the path.
+int CTsugiBot::FindPathLanding(const Vector &landing) const
+{
 	const float maxPathDistance = 48.0f;
 	int landingIndex = -1;
 	float bestDistSq = maxPathDistance * maxPathDistance;
-	Vector landingFeet(landing.x, landing.y, landing.z - HalfHumanHeight);
+	const Vector landingFeet(landing.x, landing.y, landing.z - HalfHumanHeight);
 
 	for (int i = m_pathIndex; i < m_pathLength; i++)
 	{
@@ -309,6 +307,48 @@ bool CTsugiBot::TryPathLongJump()
 		}
 	}
 
+	return landingIndex;
+}
+
+// While following a path: long jump down long straight stretches of it, when
+// the jump lands back on the path.
+bool CTsugiBot::TryPathLongJump()
+{
+	const float minSpeed = 150.0f;
+	if (gpGlobals->time < m_nextLongJumpCheckTimestamp || !CanStartLongJump(minSpeed))
+		return false;
+
+	// a bot that can't long jump here is likely to be unable to a moment later
+	m_nextLongJumpCheckTimestamp = gpGlobals->time + RANDOM_FLOAT(0.2f, 0.4f);
+
+	// charging for a gauss jump: it would start from somewhere else
+	if (IsAboutToGaussJump())
+		return false;
+
+	// aim at the spot of the path one jump length away
+	const float jumpRange = 420.0f;
+	const float endMargin = 100.0f;
+
+	Vector aim;
+	if (!GetPathSpotAhead(jumpRange, endMargin, &aim))
+		return false;
+
+	const float yaw = UTIL_VecToYaw(aim - pev->origin);
+
+	// don't jump sideways out of a turn: we must already head that way
+	Vector2D heading = pev->velocity.Make2D();
+	heading.NormalizeInPlace();
+	Vector2D jumpDir = YawToDir(yaw);
+	const float maxHeadingAngleCos = 0.7f;	// 45 degrees
+	if (DotProduct(heading, jumpDir) < maxHeadingAngleCos)
+		return false;
+
+	Vector landing;
+	if (!CheckLongJump(yaw, &landing))
+		return false;
+
+	// it must land back on the path, ahead of us
+	const int landingIndex = FindPathLanding(landing);
 	if (landingIndex < 0)
 		return false;
 

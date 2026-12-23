@@ -112,6 +112,16 @@ public:
 	virtual void OnLongJumpStarted() {}
 	virtual bool IsLongJumpSafe(float yaw) const { return true; }	// checked again right before launching
 
+	// Kick jump: fire a charged weapon that pushes the shooter back (the HL
+	// gauss) so that the push throws us. The held charge button goes up for the
+	// next command that GetKickJumpView() allows, with the view turned to the
+	// angles it gives for that command only. Expires like a long jump does.
+	void KickJump();
+	bool IsKickJumpPending() const { return m_kickJumpPending; }
+	virtual bool GetKickJumpView(Vector *viewAngles) { return false; }	// asked right before firing: where to shoot, or false if it isn't safe
+	virtual void OnKickJumpFired(bool launched) {}						// the shot went off: did it throw us
+	bool IsKickFlying();												// in the air from a kick jump
+
 	// Invoke "use" key
 	virtual void UseEnvironment();
 
@@ -255,6 +265,12 @@ private:
 	float m_longJumpYaw;
 	float m_longJumpRequestTimestamp;
 	float m_longJumpTimestamp;
+
+	bool StartKickJump(usercmd_t &cmd);
+
+	bool m_kickJumpPending;			// see KickJump()
+	float m_kickJumpRequestTimestamp;
+	float m_kickJumpTimestamp;		// when the last one started, 0 = landed
 
 	struct PostureContext
 	{

@@ -32,10 +32,10 @@ struct KnownWeapon
 // 1.5s in multiplayer and 4s in single player, and 10s after the charge started
 // the gun zaps its owner for 50 damage. Charging eats one uranium to start and
 // one per 0.1s (multiplayer) until full, about 16 in all. A charged shot knocks
-// the shooter back and can punch through a wall, losing one damage point per
+// the shooter back (damage * 5, multiplayer only) and can punch through a wall, losing one damage point per
 // unit of wall (200 at full charge). The primary fire takes 2 uranium a shot
 // and only clicks with 1 left.
-static const BotWeaponCharge s_gaussCharge = { IN_ATTACK2, 1.5f, 4.0f, 8.5f, 16, 200.0f, 64.0f };
+static const BotWeaponCharge s_gaussCharge = { IN_ATTACK2, 1.5f, 4.0f, 8.5f, 16, 200.0f, 64.0f, 1000.0f };
 
 // Half-Life glock (dlls/glock.cpp): secondary fire shoots faster (0.2s instead
 // of 0.3s) with ten times the spread. Worth it only up close.

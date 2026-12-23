@@ -84,6 +84,8 @@ struct PlayerState
 	bool inLongJump;		// in the air from a long jump
 	bool crashed;			// that long jump hit a wall
 	int longJumps;
+	bool inGaussJump;		// in the air from the kick of a gauss
+	Vector gaussJumpStart;
 	int lastSide;
 	float duckTime;		// pev->flDuckTime in seconds: 1 when duck goes down, counts to 0
 
@@ -97,7 +99,13 @@ struct PlayerState
 static bool g_longJumpMode = false;
 static int g_longJumps = 0, g_ljCrashes = 0, g_ljPitFalls = 0, g_walkPitFalls = 0, g_ljNoLeap = 0;
 static int g_ljCombat = 0, g_ljCombatLeft = 0, g_ljCombatRight = 0, g_ljCombatToward = 0, g_ljCombatAlternate = 0;
-static const Vector g_pitMins(250, 250, -464), g_pitMaxs(700, 650, 0);
+// "gaussjump" mode: the same world and physics for one bot alone with a
+// gauss, whose charged shots kick it (CGauss::StartFire) and hurt it when the
+// beam bounces off the floor close by
+static bool g_gaussJumpMode = false;
+static int g_gaussJumps = 0, g_gjCrashes = 0, g_gjPitFalls = 0, g_gjHardLandings = 0, g_gjReflected = 0, g_gjShort = 0, g_gjFlung = 0, g_gjKickless = 0;
+static float g_gjDistanceSum = 0.0f, g_gjMaxFall = 0.0f;
+static Vector g_pitMins(250, 250, -464), g_pitMaxs(700, 650, 0);
 static cvar_t g_cvGravity = { "sv_gravity", "800", 0, 800.0f, nullptr };
 
 // "elevator" mode: a mezzanine 160 units up that only a lift (a func_door
@@ -163,7 +171,7 @@ static std::vector<Box> g_world;
 static void BuildWorld()
 {
 	// floor
-	if (g_longJumpMode)
+	if (g_longJumpMode || g_gaussJumpMode)
 	{
 		// around a pit that is deadly to fall in
 		g_world.push_back({ Vector(-1100, -1100, -464), Vector(g_pitMins.x, 1100, 0) });
@@ -1253,6 +1261,7 @@ static void SpawnPlayer(int i)
 	e->v.velocity = Vector(0, 0, 0);
 	E_SetOrigin(e, spot);
 	ps.inLongJump = false;
+	ps.inGaussJump = false;
 
 	if (g_teamplay)
 		e->v.team = (i % 2) + 1;
@@ -1293,11 +1302,12 @@ static void SpawnPlayer(int i)
 	if (g_gaussMode)
 	{
 		// a gauss and a crowbar
-		e->v.weapons = (1 << WEAPON_CROWBAR) | (1 << WEAPON_GAUSS);
+		// (some profiles would rather hunt with the crowbar)
+		e->v.weapons = (g_gaussJumpMode ? 0 : (1 << WEAPON_CROWBAR)) | (1 << WEAPON_GAUSS);
 		ps.activeWeapon = WEAPON_GAUSS;
 		ps.clip = 0;
 		ps.ammo = 0;
-		ps.uranium = 41;	// odd, so bots end up with a single cell
+		ps.uranium = g_gaussJumpMode ? 100 : 41;	// odd, so bots end up with a single cell
 		SendUranium(i);
 	}
 
@@ -1671,6 +1681,37 @@ static void GaussStartFire(int i, bool primary, bool forced = false)
 		if (g_verbose) printf("[harness] t=%.2f %s charged shot after %.2fs (%.0f dmg)\n", g_time, STRING(g_edicts[i].v.netname), held, dmg);
 	}
 	GaussShot(i, dmg);
+
+	if (g_gaussJumpMode && !primary)
+	{
+		// HARNESS_NOKICK: a mod without the kick
+		edict_t *e = &g_edicts[i];
+		if (getenv("HARNESS_NOKICK")) { g_gjKickless++; return; }
+
+		E_MakeVectors(e->v.v_angle + e->v.punchangle);
+		Vector fwd = g_globals.v_forward;
+		e->v.velocity = e->v.velocity - fwd * dmg * 5.0f;
+
+		// CGauss::Fire: the beam bounces off what it hits at a flat angle, and
+		// the blast there hurts the shooter too
+		Vector src = e->v.origin + e->v.view_ofs;
+		TraceResult tr;
+		E_TraceLine(src, src + fwd * 8192.0f, 0, e, &tr);
+		float n = -DotProduct(tr.vecPlaneNormal, fwd);
+		if (tr.flFraction < 1.0f && n < 0.5f && (tr.vecEndPos - e->v.origin).Length() < dmg * n * 2.5f)
+			g_gjReflected++;
+
+		if (e->v.velocity.z > 180.0f)
+		{
+			g_gaussJumps++;
+			ps.inGaussJump = true;
+			ps.crashed = false;
+			ps.gaussJumpStart = e->v.origin;
+			if (g_verbose) printf("[harness] t=%.2f %s kicked off at (%.0f,%.0f,%.0f)\n", g_time, STRING(e->v.netname), e->v.velocity.x, e->v.velocity.y, e->v.velocity.z);
+		}
+		else if (e->v.velocity.Length2D() > 300.0f)
+			g_gjFlung++;	// a charge let go of that threw the bot along the ground
+	}
 }
 
 // CBasePlayerWeapon::ItemPostFrame for the gauss
@@ -1776,6 +1817,26 @@ static void LongJumpModeMove(int i, edict_t *e, float forwardmove, float sidemov
 	if (!(buttons & IN_DUCK))
 		ps.duckTime = 0.0f;
 
+	// PM_CategorizePosition: anything rising this fast is in the air
+	if (g_gaussJumpMode && e->v.velocity.z > 180.0f)
+		onGround = false;
+
+	if (g_gaussJumpMode && !onGround)
+	{
+		// PM_AirAccelerate
+		E_MakeVectors(Vector(0, e->v.v_angle.y, 0));
+		Vector wish = g_globals.v_forward * forwardmove + g_globals.v_right * sidemove;
+		wish.z = 0;
+		float speed = std::min((float)wish.Length(), 270.0f);
+		if (speed > 0.0f)
+		{
+			wish = wish.Normalize();
+			float add = std::min(speed, 30.0f) - DotProduct(e->v.velocity, wish);
+			if (add > 0.0f)
+				e->v.velocity = e->v.velocity + wish * std::min(add, 10.0f * speed * dt);
+		}
+	}
+
 	if (onGround)
 	{
 		float maxspeed = 270.0f;
@@ -1787,6 +1848,15 @@ static void LongJumpModeMove(int i, edict_t *e, float forwardmove, float sidemov
 		if (speed > maxspeed) wish = wish * (maxspeed / speed);
 
 		float prevSpeed = e->v.velocity.Length();
+
+		// PM_Friction: a gauss jump lands faster than we run, and slides
+		float slideSpeed = e->v.velocity.Length2D() * (1.0f - 4.0f * dt);
+		if (g_gaussJumpMode && slideSpeed > maxspeed)
+		{
+			Vector slide(e->v.velocity.x, e->v.velocity.y, 0);
+			wish = slide.Normalize() * slideSpeed;
+		}
+
 		e->v.velocity = Vector(wish.x, wish.y, 0);
 
 		if (pressed & IN_JUMP)
@@ -1870,6 +1940,22 @@ static void LongJumpModeMove(int i, edict_t *e, float forwardmove, float sidemov
 		{
 			onGround = true;
 			ps.inLongJump = false;
+			if (ps.inGaussJump)
+			{
+				ps.inGaussJump = false;
+				float dist = (pos - ps.gaussJumpStart).Length2D();
+				g_gjDistanceSum += dist;
+				if (dist < 250.0f) g_gjShort++;
+				g_gjMaxFall = std::max(g_gjMaxFall, -(float)e->v.velocity.z);
+				if (e->v.velocity.z < -580.0f) g_gjHardLandings++;
+				if (g_verbose) printf("[harness] t=%.2f %s gauss jumped %.0f units, from (%.0f,%.0f) to (%.0f,%.0f)\n", g_time, STRING(e->v.netname), dist, ps.gaussJumpStart.x, ps.gaussJumpStart.y, pos.x, pos.y);
+			}
+		}
+		else if (!onGround && tr.vecPlaneNormal.z < 0.7f && tr.pHit == &g_edicts[0] && ps.inGaussJump && !ps.crashed)
+		{
+			ps.crashed = true;
+			g_gjCrashes++;
+			printf("[harness] %s crashed into a wall gauss jumping at (%.0f,%.0f,%.0f)\n", STRING(e->v.netname), pos.x, pos.y, pos.z);
 		}
 		else if (!onGround && tr.vecPlaneNormal.z < 0.7f && tr.pHit == &g_edicts[0] && ps.inLongJump && !ps.crashed)
 		{
@@ -1912,15 +1998,24 @@ static void LongJumpModeMove(int i, edict_t *e, float forwardmove, float sidemov
 	// the pit kills
 	if (pos.z < -150.0f)
 	{
-		if (ps.inLongJump)
+		if (ps.inGaussJump)
+		{
+			g_gjPitFalls++;
+			printf("[harness] %s gauss jumped into the pit\n", STRING(e->v.netname));
+		}
+		else if (ps.inLongJump)
 		{
 			g_ljPitFalls++;
 			printf("[harness] %s long jumped into the pit\n", STRING(e->v.netname));
 		}
 		else
+		{
 			g_walkPitFalls++;
+			if (g_verbose) printf("[harness] t=%.2f %s walked into the pit\n", g_time, STRING(e->v.netname));
+		}
 
 		ps.inLongJump = false;
+		ps.inGaussJump = false;
 		Kill(i, 0);
 	}
 }
@@ -2119,7 +2214,7 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 		PlayerUse(e);
 	ps.useHeld = (buttons & IN_USE) != 0;
 
-	if (g_longJumpMode || g_elevatorMode)
+	if (g_longJumpMode || g_elevatorMode || g_gaussJumpMode)
 	{
 		LongJumpModeMove(i, e, forwardmove, sidemove, buttons, dt);
 		e->v.angles = Vector(e->v.v_angle.x / -3.0f, e->v.v_angle.y, 0);
@@ -2170,7 +2265,10 @@ static void E_RunPlayerMove(edict_t *e, const float *viewangles, float forwardmo
 	}
 
 	if (ps.activeWeapon == WEAPON_GAUSS)
+	{
 		GaussThink(i, buttons);
+		if (g_gaussJumpMode && ps.gaussInAttack == 0 && ps.uranium < 60) { ps.uranium = 100; SendUranium(i); }
+	}
 	else if (g_altMode && (buttons & IN_ATTACK2) && IsGun(ps.activeWeapon))
 		AltFire(i);
 	else if (buttons & IN_ATTACK)
@@ -2428,6 +2526,16 @@ int main(int argc, char **argv)
 
 	g_longJumpMode = argc > 2 && !strcmp(argv[2], "longjump");
 	g_elevatorMode = argc > 2 && !strcmp(argv[2], "elevator");
+	g_gaussJumpMode = argc > 2 && !strcmp(argv[2], "gaussjump");
+	if (g_gaussJumpMode)
+	{
+		// a smaller pit, so there's room to run and jump on every side of it.
+		// Off the 25 unit grid the nav generator samples: a trace straight down
+		// the seam between two floor boxes hits neither, and the mesh would
+		// stop there.
+		g_pitMins = Vector(262, 262, -464);
+		g_pitMaxs = Vector(462, 462, 0);
+	}
 	g_doorsMode = argc > 2 && !strcmp(argv[2], "doors");
 	if (g_doorsMode)
 		setenv("HARNESS_TIME", "180", 0);	// time to wander off, and to find the way in once it opens
@@ -2624,7 +2732,17 @@ int main(int argc, char **argv)
 
 	// everyone fights with a gauss: bots should charge it, and never overcharge
 	if (!strcmp(mode, "gauss"))
+	{
 		g_gaussMode = true;
+		Console("tsugibot_gaussjump 0");	// it has its own mode, and lets go of the charge early
+	}
+	if (g_gaussJumpMode)
+	{
+		// the bot that is already here gets its gauss too
+		g_gaussMode = true;
+		for (int i = 1; i <= MAX_PLAYERS; i++)
+			if (g_player[i].inUse) SpawnPlayer(i);
+	}
 
 	// bots should use each weapon's secondary fire at the right range only
 	if (!strcmp(mode, "altfire"))
@@ -2668,7 +2786,7 @@ int main(int argc, char **argv)
 
 	// 2) bots: free for all
 	{
-		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || g_monsterMode || g_elevatorMode) ? "1" : "4"));
+		char q[64]; snprintf(q, sizeof q, "tsugibot_quota %s", getenv("HARNESS_BOTS") ? getenv("HARNESS_BOTS") : ((g_itemsMode || g_monsterMode || g_elevatorMode || g_gaussJumpMode) ? "1" : "4"));
 		Console(q);
 	}
 	RunFrames(3.0f, 0.02f);
@@ -2748,7 +2866,20 @@ int main(int argc, char **argv)
 		printf("[harness] battery first: %s, healthkit: %s, suit charger: %s, health charger: %s\n", batteryFirst ? "yes" : "no",
 			picked("item_healthkit") ? "yes" : "no", picked("func_recharge") ? "yes" : "no", picked("func_healthcharger") ? "yes" : "no");
 	}
-	if (g_gaussMode)
+	if (g_gaussJumpMode)
+	{
+		printf("[harness] gauss jumps=%d of %d charged shots (average %.0f units, under 250 units %d), overcharged=%d, wasted charges=%d\n",
+			g_gaussJumps, g_gaussCharged, g_gaussJumps ? g_gjDistanceSum / g_gaussJumps : 0.0f, g_gjShort, g_gaussZaps, g_gaussWasted);
+		printf("[harness] gauss jumps into a wall=%d, into the pit=%d (walked into the pit %d), hard landings=%d (fastest %.0f), beam bounced back=%d, flung along the ground=%d\n",
+			g_gjCrashes, g_gjPitFalls, g_walkPitFalls, g_gjHardLandings, g_gjMaxFall, g_gjReflected, g_gjFlung);
+
+		if (getenv("HARNESS_NOKICK"))
+			pass = g_gaussJumps == 0 && g_gjKickless == 3;	// three tries, and no more
+		else
+			pass = g_gaussJumps >= 5 && g_gjShort == 0 && g_gjCrashes == 0 && g_gjPitFalls == 0
+				&& g_gjHardLandings == 0 && g_gjReflected == 0 && g_gjFlung == 0 && g_gaussZaps == 0 && g_gaussWasted == 0;
+	}
+	else if (g_gaussMode)
 	{
 		printf("[harness] gauss: empty clicks with one cell=%d\n", g_gaussClicks);
 		printf("[harness] gauss: charged=%d (forced by empty ammo %d) primary=%d overcharged=%d wasted charges=%d held min=%.2f avg=%.2f max=%.2f\n",

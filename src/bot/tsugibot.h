@@ -282,6 +282,12 @@ public:
 	virtual void OnLongJumpStarted();
 	virtual bool IsLongJumpSafe(float yaw) const;
 
+	// gauss jumping (tsugibot_gaussjump.cpp)
+	void UpdateGaussJump();													// charge our gauss and let its kick throw us down our path, if it is safe to
+	void CancelGaussJump();													// stop planning to jump, but keep the charge
+	virtual bool GetKickJumpView(Vector *viewAngles);
+	virtual void OnKickJumpFired(bool launched);
+
 	virtual void OnEvent(GameEventType event, edict_t *pEntity = nullptr, edict_t *pOther = nullptr);	// invoked when event occurs in the game (some events have NULL entity)
 
 	#define CHECK_FOV true
@@ -635,6 +641,7 @@ private:
 	float m_avoidTimestamp;
 	bool m_isJumpCrouching;
 
+	bool CanLeaveGround(float minSpeed);					// running freely on the ground, so a big jump wouldn't interrupt anything
 	bool CanStartLongJump(float minSpeed);
 	bool CheckLongJump(float yaw, Vector *landing) const;	// simulate a long jump: is it safe, where does it land
 	float m_nextLongJumpTimestamp;			// no long jump before this time
@@ -642,6 +649,23 @@ private:
 	int m_longJumpSide;						// side of the enemy the next combat long jump goes to (1 left, -1 right)
 	int m_longJumpPathIndex;				// path index a pending path long jump lands at
 	const CNavArea *m_longJumpPathArea;		// and the area at that index
+
+	float GetJumpGravity() const;
+	bool CheckJumpArc(const Vector &start, const Vector &velocity, float maxFallSpeed, float slideRange, Vector *landing) const;	// simulate any jump
+	bool GetPathSpotAhead(float distance, float endMargin, Vector *spot) const;	// the spot this far down our path
+	int FindPathLanding(const Vector &landing) const;							// path index a jump that lands here comes down at, -1 = off the path
+
+	// gauss jumping
+	bool CanGaussJump() const;
+	bool IsAboutToGaussJump() const;
+	bool ComputeGaussLaunch(float held, const Vector2D &velocity, const Vector2D &dir, Vector *launch, Vector *viewAngles) const;
+	bool IsGaussLaunchShotClear(const Vector &origin, const Vector &viewAngles) const;
+	bool FindGaussLaunch(float held, float lead, Vector *viewAngles, int *landingIndex) const;
+	bool m_isGaussJumpCharging;				// the charge in progress is for a jump
+	float m_gaussJumpChargeTime;			// how long to charge for it
+	int m_gaussJumpAmmo;					// ammo we had when we started
+	float m_nextGaussJumpTimestamp;			// don't look for a place to gauss jump to before this time
+
 	bool m_isJumpCrouched;
 	float m_jumpCrouchTimestamp;
 
@@ -868,6 +892,7 @@ private:
 
 	float m_chargeStartTime;				// when we started holding the charge button, 0 = not charging
 	int m_chargeWeaponId;					// the weapon we are charging
+	bool m_isVentingCharge;					// nobody to shoot: we're about to let the charge go where its kick can't throw us
 	bool m_isChargeWallShot;				// we're about to fire our charge at an enemy behind a wall
 
 	bool m_isEnemySniperVisible;			// do we see an enemy sniper right now

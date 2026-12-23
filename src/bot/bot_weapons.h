@@ -40,6 +40,7 @@ struct BotWeaponCharge
 	int minAmmo;				// ammo a full charge uses; with less, tap the primary fire
 	float minRange;				// closer than this, tap the primary fire instead
 	float maxWallThickness;		// a charged shot goes through walls up to this thick, 0 = never
+	float kickSpeed;			// a full charge pushes the shooter back this fast (multiplayer only), 0 = no kick
 
 	bool IsValid() const { return button != 0 && fullChargeTime > 0.0f; }
 	float GetFullChargeTime() const;	// for the current game mode

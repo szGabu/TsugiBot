@@ -169,10 +169,13 @@ void HuntState::OnUpdate(CTsugiBot *me)
 			}
 		}
 	}
+
+	// cover long open stretches with the kick of a charged gauss shot
+	me->UpdateGaussJump();
 }
 
 // Done hunting
 void HuntState::OnExit(CTsugiBot *me)
 {
-	;
+	me->CancelGaussJump();
 }

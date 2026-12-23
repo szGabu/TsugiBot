@@ -36,6 +36,9 @@ CBot::CBot()
 	m_longJumpPending = false;
 	m_longJumpDucked = false;
 	m_longJumpTimestamp = 0.0f;
+	m_kickJumpPending = false;
+	m_kickJumpRequestTimestamp = 0.0f;
+	m_kickJumpTimestamp = 0.0f;
 }
 
 // Prepare bot for action
@@ -67,6 +70,9 @@ void CBot::Spawn()
 	m_longJumpPending = false;
 	m_longJumpDucked = false;
 	m_longJumpTimestamp = 0.0f;
+	m_kickJumpPending = false;
+	m_kickJumpRequestTimestamp = 0.0f;
+	m_kickJumpTimestamp = 0.0f;
 
 	// Command interface variable initialization
 	ResetCommand();
@@ -403,6 +409,7 @@ void CBot::ExecuteCommand()
 	// Run mimic command
 	usercmd_t botCmd;
 	bool launched = false;
+	bool kicked = false;
 	if (!RunMimicCommand(botCmd))
 	{
 		botCmd.forwardmove = (pev->flags & FL_FROZEN) ? 0.0f : m_forwardSpeed;
@@ -414,6 +421,16 @@ void CBot::ExecuteCommand()
 
 		if (StartLongJump(botCmd))
 			launched = true;
+		else if (StartKickJump(botCmd))
+			kicked = true;
+		else if (IsKickFlying())
+		{
+			// The arc was checked as it is. Steering against a kick this fast
+			// (to follow a new path, say) would drop us short of the landing.
+			botCmd.forwardmove = 0.0f;
+			botCmd.sidemove = 0.0f;
+			botCmd.buttons &= ~IN_DUCK;
+		}
 
 		// Only StartLongJump() may long jump: with the module, any jump
 		// pressed together with a fresh duck long jumps, in a direction
@@ -430,13 +447,32 @@ void CBot::ExecuteCommand()
 	const Vector aimAngles = pev->v_angle;
 	g_engfuncs.pfnRunPlayerMove(edict(), botCmd.viewangles, botCmd.forwardmove, botCmd.sidemove, botCmd.upmove, botCmd.buttons, botCmd.impulse, adjustedMSec);
 
-	if (launched)
+	if (launched || kicked)
 	{
 		// the view only turned for the launch: keep aiming where we were
 		pev->v_angle = aimAngles;
 		pev->angles = aimAngles;
 		pev->angles.x /= -3.0f;
+	}
 
+	if (kicked)
+	{
+		// The weapon fires within the command, after the movement: we already
+		// have the speed it gave us. Without it we are still running.
+		const float minKickUpSpeed = 180.0f;
+		const bool thrown = IsAlive() && pev->velocity.z > minKickUpSpeed;
+		if (thrown)
+		{
+			m_longJumpTimestamp = gpGlobals->time;
+			m_jumpTimestamp = gpGlobals->time;
+			m_kickJumpTimestamp = gpGlobals->time;
+		}
+
+		OnKickJumpFired(thrown);
+	}
+
+	if (launched)
+	{
 		m_longJumpTimestamp = gpGlobals->time;
 		m_jumpTimestamp = gpGlobals->time;
 		OnLongJumpStarted();
@@ -517,6 +553,66 @@ bool CBot::StartLongJump(usercmd_t &cmd)
 	cmd.buttons &= ~((m_buttonFlags & ~m_heldButtons) & (IN_ATTACK | IN_ATTACK2));
 	cmd.buttons |= IN_DUCK | IN_JUMP;
 
+	return true;
+}
+
+void CBot::KickJump()
+{
+	m_kickJumpPending = true;
+	m_kickJumpRequestTimestamp = gpGlobals->time;
+}
+
+bool CBot::IsKickFlying()
+{
+	if (m_kickJumpTimestamp <= 0.0f)
+		return false;
+
+	// the ground flag is still set for a moment after the shot
+	const float leaveGroundTime = 0.1f;
+	const float maxAirTime = 2.0f;
+	const float elapsed = gpGlobals->time - m_kickJumpTimestamp;
+
+	if (elapsed > maxAirTime || pev->waterlevel >= 2 || pev->movetype == MOVETYPE_FLY
+		|| (elapsed > leaveGroundTime && (pev->flags & FL_ONGROUND)))
+	{
+		m_kickJumpTimestamp = 0.0f;
+		return false;
+	}
+
+	return true;
+}
+
+// Turn a pending KickJump() into this command
+bool CBot::StartKickJump(usercmd_t &cmd)
+{
+	if (!m_kickJumpPending)
+		return false;
+
+	const float maxDelay = 0.2f;
+	if (gpGlobals->time - m_kickJumpRequestTimestamp > maxDelay || !IsAlive() || (pev->flags & FL_FROZEN))
+	{
+		m_kickJumpPending = false;
+		return false;
+	}
+
+	Vector viewAngles;
+	if (!GetKickJumpView(&viewAngles))
+		return false;
+
+	m_kickJumpPending = false;
+
+	// keep running the way we were going while the view turns
+	Vector heading(pev->velocity.x, pev->velocity.y, 0.0f);
+	if (heading.Length() > 1.0f)
+		heading = heading.Normalize();
+
+	UTIL_MakeVectors(Vector(0.0f, viewAngles.y, 0.0f));
+	cmd.forwardmove = DotProduct(heading, gpGlobals->v_forward) * GetMoveSpeed();
+	cmd.sidemove = DotProduct(heading, gpGlobals->v_right) * GetMoveSpeed();
+	cmd.viewangles = viewAngles;
+
+	// letting go of the charge button fires
+	cmd.buttons &= ~(IN_ATTACK | IN_ATTACK2 | IN_JUMP | IN_DUCK);
 	return true;
 }
 
